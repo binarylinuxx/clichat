@@ -4,6 +4,7 @@ use crossterm::terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScree
 use futures_util::{SinkExt, StreamExt};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::prelude::*;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
@@ -231,9 +232,9 @@ fn draw_ui(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &App) -> io::
                 .split(f.area());
 
             let status = if app.connected {
-                Span::styled("ONLINE", Style::default().fg(Color::LightGreen))
+                Span::styled("ONLINE", Style::default().fg(Color::Green).bg(Color::Black).bold())
             } else {
-                Span::styled("OFFLINE", Style::default().fg(Color::LightRed))
+                Span::styled("OFFLINE", Style::default().fg(Color::Red).bg(Color::Black).bold())
             };
 
             let header = Paragraph::new(vec![
