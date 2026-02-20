@@ -27,6 +27,11 @@ cd implementations/rust
 cargo run
 ```
 
+or use make:
+```bash
+make run-client
+```
+
 3. Or run Zig client
 ```bash
 cd implementations/zig
