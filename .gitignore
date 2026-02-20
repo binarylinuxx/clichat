@@ -1,5 +1,57 @@
-node_modules/
-dist/
-data/
+# OS / editor
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Environment / local config
+.env
+.env.*
+!.env.example
+
+# Logs / runtime temp
 *.log
-user.json
+*.pid
+*.pid.lock
+*.out
+*.err
+tmp/
+.tmp/
+
+# Local runtime data
+data/
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+
+# Common build outputs
+bin/
+dist/
+coverage/
+
+# Go
+*.test
+*.cover
+*.cov
+*.prof
+*.pprof
+
+# Rust
+implementations/rust/target/
+
+# Zig
+implementations/zig/zig-cache/
+implementations/zig/.zig-cache/
+implementations/zig/zig-out/
+
+# Legacy JS/Bun artifacts
+node_modules/
+bun.lockb
+.npm/
+.pnpm-store/
