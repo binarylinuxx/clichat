@@ -23,6 +23,12 @@ type userRecord struct {
 	PasswordHash string
 }
 
+type onlineUser struct {
+	Username string `json:"username"`
+	Color    string `json:"color"`
+	Pubkey   string `json:"pubkey,omitempty"`
+}
+
 type chatMessage struct {
 	Username  string `json:"username"`
 	Message   string `json:"message"`
@@ -35,6 +41,9 @@ type inboundEvent struct {
 	Username string `json:"username,omitempty"`
 	Password string `json:"password,omitempty"`
 	Message  string `json:"message,omitempty"`
+	To       string `json:"to,omitempty"`
+	Payload  string `json:"payload,omitempty"`
+	Pubkey   string `json:"pubkey,omitempty"`
 }
 
 type outboundEvent struct {
@@ -45,6 +54,11 @@ type outboundEvent struct {
 	Color     string        `json:"color,omitempty"`
 	Timestamp int64         `json:"timestamp,omitempty"`
 	Messages  []chatMessage `json:"messages,omitempty"`
+	Users     []onlineUser  `json:"users,omitempty"`
+	From      string        `json:"from,omitempty"`
+	To        string        `json:"to,omitempty"`
+	Payload   string        `json:"payload,omitempty"`
+	Pubkey    string        `json:"pubkey,omitempty"`
 }
 
 type client struct {
@@ -53,6 +67,30 @@ type client struct {
 	username string
 	color    string
 	authed   bool
+	pubkey   string
+	msgTimes []time.Time
+}
+
+const (
+	rateLimitMax    = 15
+	rateLimitWindow = 60 * time.Second
+)
+
+func (c *client) checkRateLimit() bool {
+	now := time.Now()
+	cutoff := now.Add(-rateLimitWindow)
+	var kept []time.Time
+	for _, t := range c.msgTimes {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	c.msgTimes = kept
+	if len(c.msgTimes) >= rateLimitMax {
+		log.Printf("RATE LIMITED %s (%d msgs in window)", c.username, len(c.msgTimes))
+		return true
+	}
+	return false
 }
 
 type hub struct {
@@ -91,6 +129,33 @@ func (h *hub) broadcast(event outboundEvent) {
 	}
 }
 
+func (h *hub) onlineUsers() []onlineUser {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	users := make([]onlineUser, 0)
+	for c := range h.clients {
+		if c.authed {
+			users = append(users, onlineUser{
+				Username: c.username,
+				Color:    c.color,
+				Pubkey:   c.pubkey,
+			})
+		}
+	}
+	return users
+}
+
+func (h *hub) findByUsername(username string) *client {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for c := range h.clients {
+		if c.authed && strings.EqualFold(c.username, username) {
+			return c
+		}
+	}
+	return nil
+}
+
 func (c *client) send(event outboundEvent) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
@@ -103,6 +168,13 @@ var (
 		"brightRed", "brightGreen", "brightYellow", "brightBlue",
 		"brightMagenta", "brightCyan",
 	}
+
+	rateLimitMsg = func() string {
+		if v := os.Getenv("RATE_LIMIT_MSG"); v != "" {
+			return v
+		}
+		return "calm down for 60s and wait before send new messages"
+	}()
 
 	upgrader = websocket.Upgrader{
 		ReadBufferSize:  1024,
@@ -153,7 +225,8 @@ CREATE TABLE IF NOT EXISTS users (
   username TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   created_at INTEGER NOT NULL,
-  last_login INTEGER
+  last_login INTEGER,
+  pubkey TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -164,11 +237,13 @@ CREATE TABLE IF NOT EXISTS messages (
   timestamp INTEGER NOT NULL
 );
 `
-
 	if _, err = db.Exec(schema); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
+
+	// migration: safely add pubkey to existing databases
+	_, _ = db.Exec(`ALTER TABLE users ADD COLUMN pubkey TEXT NOT NULL DEFAULT ''`)
 
 	return db, nil
 }
@@ -186,7 +261,10 @@ func findUser(db *sql.DB, username string) (*userRecord, error) {
 }
 
 func createUser(db *sql.DB, username, passwordHash string, now int64) error {
-	_, err := db.Exec(`INSERT INTO users (username, password_hash, created_at, last_login) VALUES (?, ?, ?, ?)`, username, passwordHash, now, now)
+	_, err := db.Exec(
+		`INSERT INTO users (username, password_hash, created_at, last_login) VALUES (?, ?, ?, ?)`,
+		username, passwordHash, now, now,
+	)
 	return err
 }
 
@@ -196,7 +274,10 @@ func updateLastLogin(db *sql.DB, username string, now int64) error {
 }
 
 func saveMessage(db *sql.DB, msg chatMessage) error {
-	_, err := db.Exec(`INSERT INTO messages (username, message, color, timestamp) VALUES (?, ?, ?, ?)`, msg.Username, msg.Message, msg.Color, msg.Timestamp)
+	_, err := db.Exec(
+		`INSERT INTO messages (username, message, color, timestamp) VALUES (?, ?, ?, ?)`,
+		msg.Username, msg.Message, msg.Color, msg.Timestamp,
+	)
 	return err
 }
 
@@ -234,6 +315,13 @@ func sendHistory(c *client, db *sql.DB, limit int) {
 	_ = c.send(outboundEvent{Type: "history", Messages: history})
 }
 
+func onAuthSuccess(c *client, h *hub, db *sql.DB, maxMessages int, now int64) {
+	_ = c.send(outboundEvent{Type: "auth_result", Success: true, Username: c.username, Message: "ok"})
+	sendHistory(c, db, maxMessages)
+	_ = c.send(outboundEvent{Type: "user_list", Users: h.onlineUsers()})
+	h.broadcast(outboundEvent{Type: "user_joined", Username: c.username, Color: c.color, Timestamp: now})
+}
+
 func wsHandler(h *hub, db *sql.DB, maxMessages int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		log.Printf("ws connect from %s", r.RemoteAddr)
@@ -268,93 +356,156 @@ func wsHandler(h *hub, db *sql.DB, maxMessages int) http.HandlerFunc {
 
 			switch in.Type {
 			case "auth_register":
-				log.Printf("auth_register attempt username=%s", in.Username)
 				username := sanitizeUsername(in.Username)
-				password := in.Password
 				if len(username) < 3 {
-					_ = c.send(outboundEvent{Type: "auth_result", Success: false, Message: "Username must be at least 3 characters long"})
+					_ = c.send(outboundEvent{Type: "auth_result", Success: false, Message: "Username must be at least 3 characters"})
 					continue
 				}
-				if len(password) < 6 {
-					_ = c.send(outboundEvent{Type: "auth_result", Success: false, Message: "Password must be at least 6 characters long"})
+				if len(in.Password) < 6 {
+					_ = c.send(outboundEvent{Type: "auth_result", Success: false, Message: "Password must be at least 6 characters"})
 					continue
 				}
-
 				existing, err := findUser(db, username)
-				if err != nil {
-					_ = c.send(outboundEvent{Type: "auth_result", Success: false, Message: "Registration failed"})
-					continue
-				}
-				if existing != nil {
+				if err != nil || existing != nil {
 					_ = c.send(outboundEvent{Type: "auth_result", Success: false, Message: "Username already exists"})
 					continue
 				}
-
-				hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+				hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
 				if err != nil {
 					_ = c.send(outboundEvent{Type: "auth_result", Success: false, Message: "Registration failed"})
 					continue
 				}
-
 				now := time.Now().UnixMilli()
 				if err := createUser(db, username, string(hash), now); err != nil {
 					_ = c.send(outboundEvent{Type: "auth_result", Success: false, Message: "Registration failed"})
 					continue
 				}
-
 				c.authed = true
 				c.username = username
 				c.color = randomColor()
-				_ = c.send(outboundEvent{Type: "auth_result", Success: true, Message: "Registration successful", Username: c.username})
-				sendHistory(c, db, maxMessages)
-				h.broadcast(outboundEvent{Type: "user_joined", Username: c.username, Color: c.color, Timestamp: now})
+				onAuthSuccess(c, h, db, maxMessages, now)
 
 			case "auth_login":
-				log.Printf("auth_login attempt username=%s", in.Username)
 				username := sanitizeUsername(in.Username)
-				password := in.Password
-				if username == "" || password == "" {
-					_ = c.send(outboundEvent{Type: "auth_result", Success: false, Message: "Username and password are required"})
+				if username == "" || in.Password == "" {
+					_ = c.send(outboundEvent{Type: "auth_result", Success: false, Message: "Username and password required"})
 					continue
 				}
-
 				u, err := findUser(db, username)
 				if err != nil || u == nil {
 					_ = c.send(outboundEvent{Type: "auth_result", Success: false, Message: "Invalid username or password"})
 					continue
 				}
-				if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {
+				if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.Password)); err != nil {
 					_ = c.send(outboundEvent{Type: "auth_result", Success: false, Message: "Invalid username or password"})
 					continue
 				}
-
 				now := time.Now().UnixMilli()
 				_ = updateLastLogin(db, u.Username, now)
 				c.authed = true
 				c.username = u.Username
 				c.color = randomColor()
-				_ = c.send(outboundEvent{Type: "auth_result", Success: true, Message: "Login successful", Username: c.username})
-				sendHistory(c, db, maxMessages)
-				h.broadcast(outboundEvent{Type: "user_joined", Username: c.username, Color: c.color, Timestamp: now})
+				onAuthSuccess(c, h, db, maxMessages, now)
+
+			case "dm_request":
+				if !c.authed {
+					_ = c.send(outboundEvent{Type: "error", Message: "Authentication required"})
+					continue
+				}
+				if in.To == "" {
+					continue
+				}
+				target := h.findByUsername(in.To)
+				if target == nil {
+					_ = c.send(outboundEvent{Type: "error", Message: in.To + " is not online"})
+					continue
+				}
+				_ = target.send(outboundEvent{Type: "dm_request", From: c.username})
+
+			case "dm_accept":
+				if !c.authed {
+					continue
+				}
+				if target := h.findByUsername(in.To); target != nil {
+					_ = target.send(outboundEvent{Type: "dm_accept", From: c.username})
+				}
+
+			case "dm_decline":
+				if !c.authed {
+					continue
+				}
+				if target := h.findByUsername(in.To); target != nil {
+					_ = target.send(outboundEvent{Type: "dm_decline", From: c.username})
+				}
+
+			case "pubkey_announce":
+				if !c.authed {
+					_ = c.send(outboundEvent{Type: "error", Message: "Authentication required"})
+					continue
+				}
+				c.pubkey = in.Pubkey
+				h.broadcast(outboundEvent{
+					Type:     "pubkey_update",
+					Username: c.username,
+					Pubkey:   c.pubkey,
+				})
+
+			case "dm_message":
+				if !c.authed {
+					_ = c.send(outboundEvent{Type: "error", Message: "Authentication required"})
+					continue
+				}
+				if c.checkRateLimit() {
+					_ = c.send(outboundEvent{Type: "error", Message: rateLimitMsg})
+					continue
+				}
+				c.msgTimes = append(c.msgTimes, time.Now())
+				if in.To == "" || in.Payload == "" {
+					_ = c.send(outboundEvent{Type: "error", Message: "Invalid DM"})
+					continue
+				}
+				target := h.findByUsername(in.To)
+				if target == nil {
+					_ = c.send(outboundEvent{Type: "error", Message: in.To + " is not online"})
+					continue
+				}
+				_ = target.send(outboundEvent{
+					Type:    "dm_message",
+					From:    c.username,
+					Payload: in.Payload,
+				})
 
 			case "chat_message":
 				if !c.authed {
 					_ = c.send(outboundEvent{Type: "error", Message: "Authentication required"})
 					continue
 				}
-
+				if c.checkRateLimit() {
+					_ = c.send(outboundEvent{Type: "error", Message: rateLimitMsg})
+					continue
+				}
+				c.msgTimes = append(c.msgTimes, time.Now())
 				msgText := sanitizeMessage(in.Message)
 				if msgText == "" {
 					continue
 				}
-
-				msg := chatMessage{Username: c.username, Message: msgText, Color: c.color, Timestamp: time.Now().UnixMilli()}
+				msg := chatMessage{
+					Username:  c.username,
+					Message:   msgText,
+					Color:     c.color,
+					Timestamp: time.Now().UnixMilli(),
+				}
 				if err := saveMessage(db, msg); err != nil {
 					_ = c.send(outboundEvent{Type: "error", Message: "Failed to save message"})
 					continue
 				}
-
-				h.broadcast(outboundEvent{Type: "chat_message", Username: msg.Username, Message: msg.Message, Color: msg.Color, Timestamp: msg.Timestamp})
+				h.broadcast(outboundEvent{
+					Type:      "chat_message",
+					Username:  msg.Username,
+					Message:   msg.Message,
+					Color:     msg.Color,
+					Timestamp: msg.Timestamp,
+				})
 
 			default:
 				payload, _ := json.Marshal(in)
