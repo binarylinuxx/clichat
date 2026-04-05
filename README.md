@@ -47,37 +47,4 @@ Example:
 PORT=3000 DB_FILE="$HOME/.clichat/db/chat.db" go run ./cmd/clichatd
 ```
 
-## Endpoints
-- `GET /health`
-- `WS /ws`
 
-## Cloudflare Tunnel
-For domain routing point tunnel ingress to local server:
-
-```yaml
-ingress:
-  - hostname: yourdomain
-    service: http://localhost:3000
-  - service: http_status:404
-```
-
-Verify:
-```bash
-curl -i https://yourdomain/health
-```
-
-## Protocol
-JSON events over WebSocket (`/ws`).
-
-Client -> server:
-- `auth_register`
-- `auth_login`
-- `chat_message`
-
-Server -> client:
-- `auth_result`
-- `history`
-- `chat_message`
-- `user_joined`
-- `user_left`
-- `error`
