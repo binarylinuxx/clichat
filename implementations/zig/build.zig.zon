@@ -1,0 +1,12 @@
+.{
+    .name = .zig,
+    .version = "0.15.2",
+    .dependencies = .{
+        .zigtui = .{
+            .url = "git+https://codeberg.org/blx/zigtui.git#f9bfd2fa819549301a17ab512ad176b83c0ad65e",
+            .hash = "12209338f6e1210166c8e78186c69c16e54f815af8539803645568a2514fa76a2925",
+        },
+    },
+    .paths = .{""},
+    .fingerprint = 0xc1ce10814f4d625b,
+}

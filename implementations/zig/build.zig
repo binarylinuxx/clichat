@@ -4,6 +4,11 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    const zigtui_dep = b.dependency("zigtui", .{
+        .target = target,
+        .optimize = optimize,
+    });
+
     const exe = b.addExecutable(.{
         .name = "zig-clichat",
         .root_module = b.createModule(.{
@@ -13,6 +18,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     exe.linkLibC();
+    exe.root_module.addImport("zigtui", zigtui_dep.module("zigtui"));
 
     b.installArtifact(exe);
 
