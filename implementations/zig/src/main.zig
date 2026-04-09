@@ -42,13 +42,14 @@ const Identity = struct {
 };
 
 fn encryptDm(allocator: std.mem.Allocator, their_pubkey: [32]u8, my_secret: [32]u8, plaintext: []const u8) ![]const u8 {
-    // TODO: use my_secret for key derivation (currently using only shared secret)
-    _ = my_secret;
     const ephemeral = std.crypto.dh.X25519.KeyPair.generate();
     const shared = try std.crypto.dh.X25519.scalarmult(ephemeral.secret_key, their_pubkey);
 
+    var key_input: [64]u8 = undefined;
+    @memcpy(key_input[0..32], &shared);
+    @memcpy(key_input[32..64], &my_secret);
     var key: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(shared[0..], &key, .{});
+    std.crypto.hash.sha2.Sha256.hash(key_input[0..], &key, .{});
 
     var nonce: [12]u8 = undefined;
     std.crypto.random.bytes(&nonce);
@@ -98,8 +99,12 @@ fn decryptDm(allocator: std.mem.Allocator, identity: Identity, payload_b64: []co
     @memcpy(&tag, data[data.len - 16 ..]);
 
     const shared = try std.crypto.dh.X25519.scalarmult(identity.secret_key, eph_pk);
+
+    var key_input: [64]u8 = undefined;
+    @memcpy(key_input[0..32], &shared);
+    @memcpy(key_input[32..64], &identity.secret_key);
     var key: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(shared[0..], &key, .{});
+    std.crypto.hash.sha2.Sha256.hash(key_input[0..], &key, .{});
 
     const ChaCha = std.crypto.aead.chacha_poly.ChaCha20Poly1305;
     const plaintext = try allocator.alloc(u8, ciphertext.len);
