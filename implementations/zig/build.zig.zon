@@ -3,8 +3,8 @@
     .version = "0.15.2",
     .dependencies = .{
         .zigtui = .{
-            .url = "git+https://codeberg.org/blx/zigtui.git#f9bfd2fa819549301a17ab512ad176b83c0ad65e",
-            .hash = "12209338f6e1210166c8e78186c69c16e54f815af8539803645568a2514fa76a2925",
+            .url = "git+https://codeberg.org/blx/zigtui.git#0ee30a555226f80e46142f60ca504279b7c352de",
+            .hash = "N-V-__8AACKFAQDCb-Zx29DKE4bulcf5ghnD8MVMsu5-r3Ry",
         },
     },
     .paths = .{""},
