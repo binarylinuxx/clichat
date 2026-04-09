@@ -42,6 +42,7 @@ const Identity = struct {
 };
 
 fn encryptDm(allocator: std.mem.Allocator, their_pubkey: [32]u8, my_secret: [32]u8, plaintext: []const u8) ![]const u8 {
+    // TODO: use my_secret for key derivation (currently using only shared secret)
     _ = my_secret;
     const ephemeral = std.crypto.dh.X25519.KeyPair.generate();
     const shared = try std.crypto.dh.X25519.scalarmult(ephemeral.secret_key, their_pubkey);
@@ -1309,8 +1310,11 @@ fn waitAuth(conn: *WsConn) ![]u8 {
     while (true) {
         if (std.time.milliTimestamp() - start_ms > 15_000) return error.AuthTimeout;
         const frame = try readServerFrame(conn);
+        if (frame.opcode != 0x1) {
+            conn.allocator.free(frame.payload);
+            continue;
+        }
         defer conn.allocator.free(frame.payload);
-        if (frame.opcode != 0x1) continue;
 
         var arena = std.heap.ArenaAllocator.init(conn.allocator);
         defer arena.deinit();
@@ -1331,16 +1335,22 @@ fn readerThread(conn: *WsConn, queue: *NetQueue) void {
             conn.running.store(false, .monotonic);
             break;
         };
-        defer conn.allocator.free(frame.payload);
 
         switch (frame.opcode) {
-            0x1 => queue.push(frame.payload),
+            0x1 => {
+                queue.push(frame.payload);
+                conn.allocator.free(frame.payload);
+            },
             0x8 => {
+                conn.allocator.free(frame.payload);
                 conn.running.store(false, .monotonic);
                 break;
             },
-            0x9 => writeClientFrame(conn, 0xA, frame.payload, random) catch {},
-            else => {},
+            0x9 => {
+                writeClientFrame(conn, 0xA, frame.payload, random) catch {};
+                conn.allocator.free(frame.payload);
+            },
+            else => conn.allocator.free(frame.payload),
         }
     }
 }
