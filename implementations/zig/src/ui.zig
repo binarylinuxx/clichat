@@ -191,7 +191,7 @@ fn renderMain(app: *App, a: Allocator, frame: *zt.Frame, area: zt.Rect) !void {
         },
         .show_scrollbar = true,
     }, log_area);
-    if (app.image_mode == .kitty and log_area.width > 2 and log_area.height > 2) placeKitty(app, frame, .{
+    if (app.image_mode == .kitty and log_area.width > 2 and log_area.height > 2) placeKitty(app.kitty_slots, frame, .{
         .x = log_area.x + 1,
         .y = log_area.y + 1,
         .width = log_area.width - 2,
@@ -261,7 +261,7 @@ fn paletteColor(img: *const image.Image, i: u8) zt.Color {
 /// U+10EEEE in the image id's colour, with the row and column numbers as
 /// combining diacritics on every cell. Written straight into the buffer,
 /// because the text widget does not know most of these combining marks.
-fn placeKitty(app: *App, frame: *zt.Frame, area: zt.Rect) void {
+fn placeKitty(slots: []const app_mod.KittySlot, frame: *zt.Frame, area: zt.Rect) void {
     const buf = frame.buffer;
     const right = area.x + area.width;
     var y = area.y;
@@ -269,14 +269,15 @@ fn placeKitty(app: *App, frame: *zt.Frame, area: zt.Rect) void {
         var x = area.x;
         while (x < right) : (x += 1) {
             const m = sixelMarker(buf.cells[@as(usize, y) * buf.width + x]) orelse continue;
-            if (m.slot >= app.kitty_slots.len) break;
-            const s = app.kitty_slots[m.slot];
+            if (m.slot >= slots.len) break;
+            const s = slots[m.slot];
             if (m.row >= image.kitty_diacritics.len) break;
             const style: zt.Style = .{ .fg = rgb(@truncate(s.id >> 16), @truncate(s.id >> 8), @truncate(s.id)), .bg = log_bg };
             var col: u16 = 0;
             while (col < s.cols and col < image.kitty_diacritics.len and x + col < right) : (col += 1) {
                 var cell: [12]u8 = undefined;
-                var n = std.unicode.utf8Encode(image.kitty_placeholder, cell[0..]) catch break;
+                // usize: utf8Encode returns u3, and a cell is up to 12 bytes.
+                var n: usize = std.unicode.utf8Encode(image.kitty_placeholder, cell[0..]) catch break;
                 n += std.unicode.utf8Encode(image.kitty_diacritics[m.row], cell[n..]) catch break;
                 n += std.unicode.utf8Encode(image.kitty_diacritics[col], cell[n..]) catch break;
                 buf.setText(x + col, y, cell[0..n], 1, style);
@@ -487,6 +488,30 @@ fn fillArea(frame: *zt.Frame, area: zt.Rect, style: zt.Style) void {
 
 fn rgb(r: u8, g: u8, b: u8) zt.Color {
     return .{ .rgb = .{ .r = r, .g = g, .b = b } };
+}
+
+test placeKitty {
+    const a = std.testing.allocator;
+    var buf = try zt.Buffer.init(a, 20, 3);
+    defer buf.deinit();
+    var frame = zt.Frame.init(&buf, .{ .x = 0, .y = 0, .width = 20, .height = 3 });
+    // A marker for image slot 0, image row 5, at (2, 1).
+    buf.setText(2, 1, " ", 1, markerStyle(0, 5));
+    var px = [_]u8{0};
+    const img: image.Image = .{ .w = 1, .h = 1, .px = &px };
+    const slots = [_]app_mod.KittySlot{.{ .id = 0x010203, .img = &img, .cols = 4, .rows = 6 }};
+    placeKitty(&slots, &frame, .{ .x = 0, .y = 0, .width = 20, .height = 3 });
+
+    var want: [12]u8 = undefined;
+    for (0..4) |col| {
+        var n: usize = try std.unicode.utf8Encode(image.kitty_placeholder, &want);
+        n += try std.unicode.utf8Encode(image.kitty_diacritics[5], want[n..]);
+        n += try std.unicode.utf8Encode(image.kitty_diacritics[col], want[n..]);
+        const cell = buf.cells[1 * 20 + 2 + col];
+        try std.testing.expectEqualStrings(want[0..n], cell.symbol[0..cell.symbol_len]);
+        try std.testing.expectEqual(zt.Color{ .rgb = .{ .r = 1, .g = 2, .b = 3 } }, cell.style.fg);
+    }
+    try std.testing.expectEqual(@as(u8, 1), buf.cells[1 * 20 + 6].symbol_len); // untouched after the image
 }
 
 test "sixel markers round trip" {
