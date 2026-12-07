@@ -2,7 +2,7 @@
 
 Terminal chat with a Go server and Zig TUI client: public rooms, private
 end-to-end encrypted rooms joined by invite link, game rooms (tic-tac-toe,
-connect four, rock-paper-scissors, guess the number, dice), encrypted DMs and images (shown as sixel graphics or colour half blocks).
+connect four, rock-paper-scissors, guess the number, dice), encrypted DMs and images (kitty graphics, sixel, or colour half blocks).
 
 ## Stack
 - Server: Go (`implementations/go`)

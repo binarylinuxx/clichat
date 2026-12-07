@@ -55,11 +55,13 @@ the same server address). `/devices` lists the devices that can do this;
   with no external tools. WebP, AVIF and HEIC are not supported.
 - Images are shrunk to at most 640x480 and dithered to a palette of up to 255
   colours picked for that image before sending. Private rooms and DMs keep them end-to-end encrypted.
-- Display is chosen at startup: **sixel** if the terminal reports it (foot,
-  WezTerm, xterm -ti vt340, mlterm, Konsole, Windows Terminal...), otherwise
-  coloured **half blocks**, which work in any truecolor terminal.
-  `/images sixel|blocks|off` switches at runtime and `CLICHAT_IMAGES=...` sets it
-  up front.
+- Display is chosen at startup: **kitty graphics** in kitty and Ghostty
+  (images sit in the chat log and scroll with it), **sixel** if the terminal
+  reports it (foot, WezTerm, xterm -ti vt340, mlterm, Konsole, Windows
+  Terminal...), otherwise coloured **half blocks**, which work in any
+  truecolor terminal (e.g. Alacritty, which has no image support).
+  `/images kitty|sixel|blocks|off` switches at runtime and
+  `CLICHAT_IMAGES=...` sets it up front.
 
 `/help` lists every command and `/help <cmd>` shows one with its aliases.
 

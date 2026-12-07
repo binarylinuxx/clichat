@@ -27,7 +27,7 @@ pub const table = [_]Command{
     .{ .name = "msg", .aliases = &.{ "w", "tell" }, .usage = "<user> <text>", .help = "send an encrypted DM", .run = msg },
     .{ .name = "dm", .aliases = &.{"query"}, .usage = "<user>", .help = "ask someone to open a DM (Ctrl+S to pick)", .run = dm },
     .{ .name = "image", .aliases = &.{ "img", "pic" }, .usage = "<path>", .help = "send an image (PNG, JPEG, GIF, BMP, TIFF...)", .run = sendImage },
-    .{ .name = "images", .usage = "[sixel|blocks|off]", .help = "how images are shown; no argument shows the current mode", .run = images },
+    .{ .name = "images", .usage = "[kitty|sixel|blocks|off]", .help = "how images are shown; no argument shows the current mode", .run = images },
     .{ .name = "me", .usage = "<action>", .help = "emote, e.g. /me waves", .run = me },
     .{ .name = "game", .usage = "<ttt|c4|rps|guess>", .help = "start a game in a game room", .run = game },
     .{ .name = "play", .usage = "", .help = "join the game in this room", .run = play },

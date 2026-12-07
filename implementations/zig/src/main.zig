@@ -19,7 +19,7 @@ const usage =
     \\  -h, --help         show this help
     \\
     \\Set CLICHAT_PASSWORD to skip the password prompt.
-    \\Set CLICHAT_IMAGES=sixel|blocks|off to override image display detection.
+    \\Set CLICHAT_IMAGES=kitty|sixel|blocks|off to override image display detection.
     \\
 ;
 
@@ -300,6 +300,7 @@ pub fn main(init: std.process.Init) !void {
         .utc_offset_s = utcOffsetSeconds(io),
         .home = init.environ_map.get("HOME") orelse "",
         .device_token = device_hex,
+        .kitty_hint = kittyTerminal(init.environ_map),
         .image_mode = if (init.environ_map.get("CLICHAT_IMAGES")) |v| std.meta.stringToEnum(app_mod.ImageMode, v) else null,
     });
     defer app.deinit();
@@ -315,4 +316,14 @@ test {
     _ = @import("app.zig");
     _ = @import("ui.zig");
     _ = @import("image.zig");
+}
+
+/// kitty and Ghostty support kitty graphics with Unicode placeholders.
+fn kittyTerminal(env: anytype) bool {
+    const term = env.get("TERM") orelse "";
+    const program = env.get("TERM_PROGRAM") orelse "";
+    return env.get("KITTY_WINDOW_ID") != null or
+        std.mem.indexOf(u8, term, "kitty") != null or
+        std.mem.indexOf(u8, term, "ghostty") != null or
+        std.ascii.eqlIgnoreCase(program, "ghostty");
 }

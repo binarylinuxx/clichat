@@ -30,6 +30,8 @@ pub const Entry = struct {
     message: []u8,
     color: []u8,
     image: ?image.Image = null,
+    /// Id of this image in the terminal (kitty graphics), never 0.
+    gfx_id: u32 = 0,
 
     fn deinit(self: Entry, a: Allocator) void {
         a.free(self.username);
@@ -39,9 +41,12 @@ pub const Entry = struct {
     }
 };
 
-/// How images are shown: sixel graphics, coloured half blocks (works in any
-/// truecolor terminal), or only a caption.
-pub const ImageMode = enum { sixel, blocks, off };
+/// How images are shown: kitty graphics (kitty, Ghostty), sixel graphics,
+/// coloured half blocks (works in any truecolor terminal), or only a caption.
+pub const ImageMode = enum { kitty, sixel, blocks, off };
+
+/// An image laid out in the current frame for the kitty graphics protocol.
+pub const KittySlot = struct { id: u32, img: *const image.Image, cols: u16, rows: u16 };
 
 /// An image laid out in the current frame for sixel drawing. ui.zig marks
 /// its placeholder rows; drawSixels finds them in the screen buffer.
@@ -234,6 +239,12 @@ pub const App = struct {
     sixel_slots: []const SixelSlot = &.{},
     sixel_sig: u64 = 0,
     sixels_on_screen: bool = false,
+    /// Kitty graphics: the terminal says it supports them (TERM etc.).
+    kitty_hint: bool = false,
+    next_gfx_id: u32 = 0,
+    kitty_slots: []const KittySlot = &.{},
+    /// Images already in the terminal, with the cell size they were sent at.
+    kitty_sent: std.AutoHashMapUnmanaged(u32, [2]u16) = .empty,
     /// Lines in the active log at the last render, to bound scrolling.
     log_lines: usize = 0,
 
@@ -250,6 +261,7 @@ pub const App = struct {
         home: []const u8 = "",
         device_token: [64]u8 = @splat('0'),
         image_mode: ?ImageMode = null,
+        kitty_hint: bool = false,
     };
 
     /// Initialises in place because `input` points into `input_storage`.
@@ -268,6 +280,7 @@ pub const App = struct {
             .utc_offset_s = o.utc_offset_s,
             .home = o.home,
             .device_token = o.device_token,
+            .kitty_hint = o.kitty_hint,
             .image_mode = o.image_mode orelse .blocks,
             .image_mode_forced = o.image_mode != null,
         };
@@ -290,6 +303,7 @@ pub const App = struct {
         self.peers.deinit(a);
         for (self.history.items) |h| a.free(h);
         self.history.deinit(a);
+        self.kitty_sent.deinit(a);
         self.frame_arena.deinit();
     }
 
@@ -326,6 +340,8 @@ pub const App = struct {
         try term.enter();
         defer term.leave() catch {};
         self.detectGraphics(term.writer);
+        // Runs before leave(): free our images in the terminal.
+        defer if (self.kitty_sent.count() > 0) term.writer.writeAll("\x1b_Ga=d,d=A,q=2\x1b\\") catch {};
 
         var parser: zt.event.Parser = .{};
         var size = zt.tty.terminalSize();
@@ -345,7 +361,11 @@ pub const App = struct {
             var frame = zt.Frame.init(&term.buffer, .{ .x = 0, .y = 0, .width = term.buffer.width, .height = term.buffer.height });
             try self.render(&frame);
             try term.backend.flush(&term.buffer);
-            if (self.image_mode == .sixel) try self.drawSixels(term);
+            switch (self.image_mode) {
+                .sixel => try self.drawSixels(term),
+                .kitty => try self.sendKittyImages(term.writer),
+                else => {},
+            }
 
             const wait: i32 = @intCast(std.math.clamp(next_tick - nowMs(self.io), 0, tick_ms));
             fds[0].revents = 0;
@@ -380,7 +400,8 @@ pub const App = struct {
     fn detectGraphics(self: *App, out: anytype) void {
         self.updateCellSize();
         if (self.image_mode_forced) return;
-        out.writeAll("\x1b[16t\x1b[c") catch return;
+        // Kitty graphics query, cell size, then DA1 (answered last).
+        out.writeAll("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[16t\x1b[c") catch return;
         var buf: [256]u8 = undefined;
         var n: usize = 0;
         const deadline = nowMs(self.io) + 300;
@@ -401,7 +422,26 @@ pub const App = struct {
             self.cell_w = info.cell_w;
             self.cell_h = info.cell_h;
         }
-        self.image_mode = if (info.sixel) .sixel else .blocks;
+        // Kitty graphics need Unicode placeholder support too, which the
+        // query cannot tell; trust it for kitty and Ghostty (kitty_hint).
+        self.image_mode = if (info.kitty and self.kitty_hint) .kitty else if (info.sixel) .sixel else .blocks;
+    }
+
+    /// Sends images that became visible (or changed size) to the terminal.
+    /// Their placeholder cells are already part of the frame.
+    fn sendKittyImages(self: *App, out: anytype) !void {
+        const a = self.frame_arena.allocator();
+        var buf: std.Io.Writer.Allocating = .init(a);
+        for (self.kitty_slots) |s| {
+            const size = [2]u16{ s.cols, s.rows };
+            if (self.kitty_sent.get(s.id)) |sent| {
+                if (sent[0] == size[0] and sent[1] == size[1]) continue;
+                try image.writeKittyDelete(&buf.writer, s.id);
+            }
+            try image.writeKitty(a, &buf.writer, s.img.*, s.id, s.cols, s.rows);
+            try self.kitty_sent.put(self.allocator, s.id, size);
+        }
+        if (buf.written().len > 0) try out.writeAll(buf.written());
     }
 
     /// Cell size in pixels from the kernel, when the terminal reports it.
@@ -599,7 +639,10 @@ pub const App = struct {
         defer self.allocator.free(caption);
         try self.push(idx, .image, username, color, caption, ts);
         const c = &self.convs.items[idx];
-        c.messages.items[c.messages.items.len - 1].image = img;
+        self.next_gfx_id = if (self.next_gfx_id >= 0xffffff) 1 else self.next_gfx_id + 1;
+        const e = &c.messages.items[c.messages.items.len - 1];
+        e.image = img;
+        e.gfx_id = self.next_gfx_id;
     }
 
     /// Pushes a decoded image, or a note saying why there is none.

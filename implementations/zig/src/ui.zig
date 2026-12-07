@@ -251,6 +251,24 @@ fn paletteColor(img: *const image.Image, i: u8) zt.Color {
     return rgb(v[0], v[1], v[2]);
 }
 
+/// One row of kitty placeholders: U+10EEEE in the image id's colour; the
+/// first cell names the row and column 0, the rest continue the row.
+fn kittyRow(a: Allocator, id: u32, cols: u16, row: usize) ![]Span {
+    var text: std.ArrayList(u8) = .empty;
+    var tmp: [4]u8 = undefined;
+    const ph = tmp[0..try std.unicode.utf8Encode(image.kitty_placeholder, &tmp)];
+    try text.appendSlice(a, ph);
+    for ([_]u21{ image.kitty_diacritics[row], image.kitty_diacritics[0] }) |d| {
+        const n = try std.unicode.utf8Encode(d, &tmp);
+        try text.appendSlice(a, tmp[0..n]);
+    }
+    for (1..cols) |_| try text.appendSlice(a, ph);
+    return a.dupe(Span, &.{
+        .{ .content = image_indent },
+        .{ .content = text.items, .style = .{ .fg = rgb(@truncate(id >> 16), @truncate(id >> 8), @truncate(id)) } },
+    });
+}
+
 /// One row of an image drawn with half blocks: each cell shows two pixels.
 fn blockRow(a: Allocator, img: image.Image, fit: image.Fit, row: u32) ![]Span {
     const spans = try a.alloc(Span, fit.cols + 1);
@@ -273,6 +291,7 @@ fn messageLines(app: *App, a: Allocator, c: *const Conv, box: ImageBox) ![]Line 
     const src = c.messages.items;
     var out: std.ArrayList(Line) = try .initCapacity(a, src.len);
     var slots: std.ArrayList(app_mod.SixelSlot) = .empty;
+    var kitty_slots: std.ArrayList(app_mod.KittySlot) = .empty;
     const ts_style: zt.Style = .{ .fg = rgb(80, 80, 80), .bg = rgb(18, 18, 18) };
     for (src) |*e| {
         const ts = try std.fmt.allocPrint(a, " {f} ", .{fmtTime(e.ts_ms + app.utc_offset_s * 1000)});
@@ -325,6 +344,11 @@ fn messageLines(app: *App, a: Allocator, c: *const Conv, box: ImageBox) ![]Line 
         const img = if (e.image) |*i| i else continue;
         switch (app.image_mode) {
             .off => {},
+            .kitty => {
+                const fit = image.fitSixel(img.*, app.cell_w, app.cell_h, box.cols, @min(box.rows, image.kitty_diacritics.len));
+                try kitty_slots.append(a, .{ .id = e.gfx_id, .img = img, .cols = fit.cols, .rows = fit.rows });
+                for (0..fit.rows) |r| try out.append(a, .{ .spans = try kittyRow(a, e.gfx_id, fit.cols, r) });
+            },
             .blocks => {
                 const fit = image.fitBlocks(img.*, @min(box.cols, 80), box.rows);
                 for (0..fit.rows) |r| try out.append(a, .{ .spans = try blockRow(a, img.*, fit, @intCast(r)) });
@@ -342,6 +366,7 @@ fn messageLines(app: *App, a: Allocator, c: *const Conv, box: ImageBox) ![]Line 
         }
     }
     app.sixel_slots = slots.items;
+    app.kitty_slots = kitty_slots.items;
     return out.items;
 }
 

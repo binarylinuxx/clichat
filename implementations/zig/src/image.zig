@@ -521,10 +521,71 @@ fn pct(v: u8) u32 {
     return (@as(u32, v) * 100 + 127) / 255;
 }
 
+// ---- kitty graphics protocol ----
+//
+// The image is sent once with a virtual placement (U=1) of cols x rows
+// cells; the chat log then shows Unicode placeholder cells (U+10EEEE, the
+// image id in the foreground colour, row/column as combining diacritics)
+// and the terminal draws the image in their place, scrolling with the text.
+
+/// Row/column numbers as combining diacritics (first 30 of kitty's
+/// rowcolumn-diacritics list; all fall in U+0300-U+036F).
+pub const kitty_diacritics = [_]u21{
+    0x0305, 0x030D, 0x030E, 0x0310, 0x0312, 0x033D, 0x033E, 0x033F, 0x0346, 0x034A,
+    0x034B, 0x034C, 0x0350, 0x0351, 0x0352, 0x0357, 0x035B, 0x0363, 0x0364, 0x0365,
+    0x0366, 0x0367, 0x0368, 0x0369, 0x036A, 0x036B, 0x036C, 0x036D, 0x036E, 0x036F,
+};
+pub const kitty_placeholder: u21 = 0x10EEEE;
+
+/// Transmits the image (RGBA, zlib, base64 in 4096-byte chunks) with a
+/// virtual placement of cols x rows cells. q=2 keeps the terminal silent.
+pub fn writeKitty(a: Allocator, out: *std.Io.Writer, img: Image, id: u32, cols: u16, rows: u16) !void {
+    const n = @as(usize, img.w) * img.h;
+    const rgba = try a.alloc(u8, n * 4);
+    defer a.free(rgba);
+    for (img.px, 0..) |p, i| {
+        const o = rgba[i * 4 ..][0..4];
+        if (p == transparent) {
+            o.* = .{ 0, 0, 0, 0 };
+        } else {
+            const c = img.palette[p];
+            o.* = .{ c[0], c[1], c[2], 255 };
+        }
+    }
+    const z = try deflate(a, rgba);
+    defer a.free(z);
+    const enc = std.base64.standard.Encoder;
+    const b64 = try a.alloc(u8, enc.calcSize(z.len));
+    defer a.free(b64);
+    _ = enc.encode(b64, z);
+
+    var off: usize = 0;
+    while (true) {
+        const end = @min(off + 4096, b64.len);
+        const more: u8 = @intFromBool(end < b64.len);
+        if (off == 0) {
+            try out.print("\x1b_Ga=T,U=1,q=2,i={d},f=32,s={d},v={d},c={d},r={d},o=z,m={d};", .{ id, img.w, img.h, cols, rows, more });
+        } else {
+            try out.print("\x1b_Gm={d};", .{more});
+        }
+        try out.writeAll(b64[off..end]);
+        try out.writeAll("\x1b\\");
+        off = end;
+        if (more == 0) break;
+    }
+}
+
+/// Frees one image (and its placements) in the terminal.
+pub fn writeKittyDelete(out: *std.Io.Writer, id: u32) !void {
+    try out.print("\x1b_Ga=d,d=I,i={d},q=2\x1b\\", .{id});
+}
+
 // ---- terminal capability replies ----
 
 pub const TermInfo = struct {
     sixel: bool = false,
+    /// Answered the kitty graphics query (a=q, i=31) with OK.
+    kitty: bool = false,
     answered: bool = false,
     cell_w: u16 = 0,
     cell_h: u16 = 0,
@@ -534,6 +595,7 @@ pub const TermInfo = struct {
 /// "CSI c" (DA1: CSI ? params c, where param 4 means sixel).
 pub fn parseTermReplies(buf: []const u8) TermInfo {
     var info: TermInfo = .{};
+    if (std.mem.indexOf(u8, buf, "\x1b_Gi=31;OK") != null) info.kitty = true;
     if (std.mem.indexOf(u8, buf, "\x1b[6;")) |i| {
         const rest = buf[i + 4 ..];
         if (std.mem.indexOfScalar(u8, rest, 't')) |end| {
@@ -669,4 +731,19 @@ test parseTermReplies {
     try testing.expectEqual(@as(u16, 10), r.cell_w);
     try testing.expectEqual(@as(u16, 20), r.cell_h);
     try testing.expect(!parseTermReplies("\x1b[?62;22c").sixel);
+    const k = parseTermReplies("\x1b_Gi=31;OK\x1b\\\x1b[?62;22c");
+    try testing.expect(k.kitty and !k.sixel);
+}
+
+test "kitty transmission" {
+    const a = testing.allocator;
+    var px = [_]u8{ 0, transparent };
+    var img: Image = .{ .w = 2, .h = 1, .px = &px, .ncolors = 1 };
+    img.palette[0] = .{ 9, 8, 7 };
+    var out: std.Io.Writer.Allocating = .init(a);
+    defer out.deinit();
+    try writeKitty(a, &out.writer, img, 42, 3, 1);
+    const s = out.written();
+    try testing.expect(std.mem.startsWith(u8, s, "\x1b_Ga=T,U=1,q=2,i=42,f=32,s=2,v=1,c=3,r=1,o=z,m=0;"));
+    try testing.expect(std.mem.endsWith(u8, s, "\x1b\\"));
 }
