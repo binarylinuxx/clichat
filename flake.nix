@@ -29,7 +29,9 @@
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = with pkgs; [ zig_0_17 zls go gopls imagemagick ];
+          # Same prebuilt Zig the package uses, whatever nixpkgs provides.
+          packages = [ self.packages.${pkgs.stdenv.hostPlatform.system}.zig-clichat.zig ]
+            ++ (with pkgs; [ go gopls imagemagick ]);
         };
       });
     };

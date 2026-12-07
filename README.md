@@ -26,11 +26,11 @@ cd implementations/zig
 zig build run -- --server http://localhost:3000
 ```
 
-Or with Nix (the flake's only input is nixpkgs):
+Or with Nix (only input is nixpkgs; Zig 0.17.1 comes prebuilt from ziglang.org):
 ```bash
 nix run . -- --server http://localhost:3000   # client (nix build -> result/bin/zig-clichat)
 PORT=3000 nix run .#clichatd                  # server
-nix develop                                  # zig 0.17, zls, go
+nix develop                                  # zig 0.17, go
 ```
 After changing dependencies, update the hash in `nix/zig-clichat.nix`
 (`build.zig.zon`) or `nix/clichatd.nix` (`go.mod`): set it to `lib.fakeHash`,
