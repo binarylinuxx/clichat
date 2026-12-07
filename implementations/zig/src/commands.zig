@@ -51,7 +51,14 @@ pub fn find(name: []const u8) ?*const Command {
 
 /// Runs "name args..." (without the leading slash).
 pub fn run(app: *App, line: []const u8) !void {
-    const name, const args = splitWord(line);
+    var name, var args = splitWord(line);
+    // "/image/home/me/a.png": a path pasted right after the command.
+    if (find(name) == null) if (std.mem.indexOfScalar(u8, name, '/')) |slash| {
+        if (find(name[0..slash]) != null) {
+            args = std.mem.trim(u8, line, " ")[slash..];
+            name = name[0..slash];
+        }
+    };
     const cmd = find(name) orelse return app.fail("Unknown command /{s} - try /help", .{name});
     cmd.run(app, args) catch |err| switch (err) {
         error.Usage => try app.fail("usage: /{s} {s}", .{ cmd.name, cmd.usage }),

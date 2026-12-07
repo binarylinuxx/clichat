@@ -191,6 +191,12 @@ fn renderMain(app: *App, a: Allocator, frame: *zt.Frame, area: zt.Rect) !void {
         },
         .show_scrollbar = true,
     }, log_area);
+    if (app.image_mode == .kitty and log_area.width > 2 and log_area.height > 2) placeKitty(app, frame, .{
+        .x = log_area.x + 1,
+        .y = log_area.y + 1,
+        .width = log_area.width - 2,
+        .height = log_area.height - 2,
+    });
 }
 
 /// Colours X and O pieces on a game board line.
@@ -251,22 +257,33 @@ fn paletteColor(img: *const image.Image, i: u8) zt.Color {
     return rgb(v[0], v[1], v[2]);
 }
 
-/// One row of kitty placeholders: U+10EEEE in the image id's colour; the
-/// first cell names the row and column 0, the rest continue the row.
-fn kittyRow(a: Allocator, id: u32, cols: u16, row: usize) ![]Span {
-    var text: std.ArrayList(u8) = .empty;
-    var tmp: [4]u8 = undefined;
-    const ph = tmp[0..try std.unicode.utf8Encode(image.kitty_placeholder, &tmp)];
-    try text.appendSlice(a, ph);
-    for ([_]u21{ image.kitty_diacritics[row], image.kitty_diacritics[0] }) |d| {
-        const n = try std.unicode.utf8Encode(d, &tmp);
-        try text.appendSlice(a, tmp[0..n]);
+/// Replaces kitty marker rows in the log with Unicode placeholder cells:
+/// U+10EEEE in the image id's colour, with the row and column numbers as
+/// combining diacritics on every cell. Written straight into the buffer,
+/// because the text widget does not know most of these combining marks.
+fn placeKitty(app: *App, frame: *zt.Frame, area: zt.Rect) void {
+    const buf = frame.buffer;
+    const right = area.x + area.width;
+    var y = area.y;
+    while (y < area.y + area.height) : (y += 1) {
+        var x = area.x;
+        while (x < right) : (x += 1) {
+            const m = sixelMarker(buf.cells[@as(usize, y) * buf.width + x]) orelse continue;
+            if (m.slot >= app.kitty_slots.len) break;
+            const s = app.kitty_slots[m.slot];
+            if (m.row >= image.kitty_diacritics.len) break;
+            const style: zt.Style = .{ .fg = rgb(@truncate(s.id >> 16), @truncate(s.id >> 8), @truncate(s.id)), .bg = log_bg };
+            var col: u16 = 0;
+            while (col < s.cols and col < image.kitty_diacritics.len and x + col < right) : (col += 1) {
+                var cell: [12]u8 = undefined;
+                var n = std.unicode.utf8Encode(image.kitty_placeholder, cell[0..]) catch break;
+                n += std.unicode.utf8Encode(image.kitty_diacritics[m.row], cell[n..]) catch break;
+                n += std.unicode.utf8Encode(image.kitty_diacritics[col], cell[n..]) catch break;
+                buf.setText(x + col, y, cell[0..n], 1, style);
+            }
+            break;
+        }
     }
-    for (1..cols) |_| try text.appendSlice(a, ph);
-    return a.dupe(Span, &.{
-        .{ .content = image_indent },
-        .{ .content = text.items, .style = .{ .fg = rgb(@truncate(id >> 16), @truncate(id >> 8), @truncate(id)) } },
-    });
 }
 
 /// One row of an image drawn with half blocks: each cell shows two pixels.
@@ -345,9 +362,14 @@ fn messageLines(app: *App, a: Allocator, c: *const Conv, box: ImageBox) ![]Line 
         switch (app.image_mode) {
             .off => {},
             .kitty => {
-                const fit = image.fitSixel(img.*, app.cell_w, app.cell_h, box.cols, @min(box.rows, image.kitty_diacritics.len));
+                if (kitty_slots.items.len >= max_sixel_slots) continue;
+                const fit = image.fitSixel(img.*, app.cell_w, app.cell_h, box.cols, box.rows);
+                const slot = kitty_slots.items.len;
                 try kitty_slots.append(a, .{ .id = e.gfx_id, .img = img, .cols = fit.cols, .rows = fit.rows });
-                for (0..fit.rows) |r| try out.append(a, .{ .spans = try kittyRow(a, e.gfx_id, fit.cols, r) });
+                for (0..@min(fit.rows, 255)) |r| try out.append(a, .{ .spans = try a.dupe(Span, &.{
+                    .{ .content = image_indent },
+                    .{ .content = " ", .style = markerStyle(slot, r) },
+                }) });
             },
             .blocks => {
                 const fit = image.fitBlocks(img.*, @min(box.cols, 80), box.rows);
