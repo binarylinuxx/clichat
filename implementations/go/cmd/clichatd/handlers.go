@@ -98,11 +98,11 @@ func (s *server) rateLimited(c *client, rl *rateLimiter, what string) bool {
 
 const (
 	// maxImageLen bounds an image message or DM payload (base64 text). It
-	// keeps the whole event under the 64 KiB websocket frame limit.
-	maxImageLen = 48 * 1024
+	// keeps the whole event under the 1 MiB websocket frame limit.
+	maxImageLen = 576 * 1024
 	// historyImages is how many of the newest images in a room's history
 	// keep their data when someone joins; older ones arrive empty.
-	historyImages = 10
+	historyImages = 5
 )
 
 // ---- validation helpers ----

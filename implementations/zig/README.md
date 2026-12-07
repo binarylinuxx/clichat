@@ -42,8 +42,8 @@ Set `CLICHAT_PASSWORD` to skip the (non-echoing) password prompt.
   Decoding uses [zigimg](https://github.com/zigimg/zigimg): PNG, JPEG (EXIF
   rotation applied), GIF (first frame), BMP, TIFF, TGA, QOI, PNM and more,
   with no external tools. WebP, AVIF and HEIC are not supported.
-- Images are shrunk to at most 320x240 and dithered to a 256-colour palette
-  before sending. Private rooms and DMs keep them end-to-end encrypted.
+- Images are shrunk to at most 640x480 and dithered to a palette of up to 255
+  colours picked for that image before sending. Private rooms and DMs keep them end-to-end encrypted.
 - Display is chosen at startup: **sixel** if the terminal reports it (foot,
   WezTerm, xterm -ti vt340, mlterm, Konsole, Windows Terminal...), otherwise
   coloured **half blocks**, which work in any truecolor terminal.

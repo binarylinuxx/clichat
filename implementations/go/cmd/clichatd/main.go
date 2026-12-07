@@ -13,7 +13,7 @@ import (
 const (
 	pongWait     = 70 * time.Second
 	pingInterval = 30 * time.Second
-	maxFrameSize = 64 * 1024
+	maxFrameSize = 1 << 20 // fits one image message (maxImageLen) plus JSON
 )
 
 var upgrader = websocket.Upgrader{

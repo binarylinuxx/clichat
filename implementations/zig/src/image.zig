@@ -1,11 +1,14 @@
 //! Images: loading (decoding is zigimg's: PNG, JPEG, GIF, BMP, TIFF, TGA,
-//! QOI, PNM...), shrinking to a fixed 256-colour palette, the wire blob, and
-//! rendering as sixel.
+//! QOI, PNM...), shrinking to a palette chosen for each image, the wire
+//! blob, and rendering as sixel.
 //!
 //! Wire blob (before base64 / encryption):
-//!   "CIM1" | width u16le | height u16le | zlib(width*height palette indices)
-//! Index 255 is transparent. Receivers render from these pixels themselves,
-//! so a peer can never smuggle terminal escape sequences in an image.
+//!   "CIM2" | width u16le | height u16le | n u8 | n*3 palette bytes (RGB)
+//!          | zlib(width*height palette indices)
+//! Index 255 is transparent (as is any index >= n). The older "CIM1" has no
+//! palette and uses the fixed 6x6x6 cube + greys below; it still decodes.
+//! Receivers render from these pixels themselves, so a peer can never
+//! smuggle terminal escape sequences in an image.
 
 const std = @import("std");
 const flate = std.compress.flate;
@@ -13,19 +16,22 @@ const zigimg = @import("zigimg");
 const Allocator = std.mem.Allocator;
 
 pub const transparent: u8 = 255;
-const magic = "CIM1";
+const magic_v1 = "CIM1";
+const magic = "CIM2";
 /// Largest image accepted off the wire, per side.
-pub const max_wire_side = 1024;
+pub const max_wire_side = 2048;
 /// Sent images are shrunk to fit this box first...
-pub const send_max_w = 320;
-pub const send_max_h = 240;
-/// ...and then further until the blob fits. 36000 bytes stays under the
-/// server's 48 KiB limit after encryption overhead and base64.
-pub const max_blob = 36_000;
+pub const send_max_w = 640;
+pub const send_max_h = 480;
+/// ...and then further until the blob fits. 400000 bytes stays under the
+/// server's 576 KiB image limit after encryption overhead and base64.
+pub const max_blob = 400_000;
+/// Colours per image; index 255 is reserved for transparency.
+pub const max_colors = 255;
 /// Refuse to decode anything larger than this many pixels.
 pub const max_source_pixels = 40 * 1024 * 1024;
 
-// ---- palette: 6x6x6 colour cube + 24 greys ----
+// ---- legacy CIM1 palette: 6x6x6 colour cube + 24 greys ----
 
 const cube_levels = [6]u8{ 0, 51, 102, 153, 204, 255 };
 
@@ -38,25 +44,11 @@ pub fn paletteRgb(i: u8) [3]u8 {
     return .{ 0, 0, 0 };
 }
 
-fn nearestLevel(v: i32) u8 {
-    const c = std.math.clamp(v, 0, 255);
-    return @intCast(@divTrunc(c + 25, 51));
-}
-
 fn dist2(a: [3]i32, b: [3]u8) i32 {
     const dr = a[0] - b[0];
     const dg = a[1] - b[1];
     const db = a[2] - b[2];
     return dr * dr + dg * dg + db * db;
-}
-
-/// Nearest palette entry to an (unclamped) colour.
-pub fn nearest(rgb: [3]i32) u8 {
-    const cube: u8 = nearestLevel(rgb[0]) * 36 + nearestLevel(rgb[1]) * 6 + nearestLevel(rgb[2]);
-    const avg = std.math.clamp(@divTrunc(rgb[0] + rgb[1] + rgb[2], 3), 0, 255);
-    const g: u8 = @intCast(std.math.clamp(@divTrunc(avg - 8 + 5, 10), 0, 23));
-    const grey: u8 = 216 + g;
-    return if (dist2(rgb, paletteRgb(grey)) < dist2(rgb, paletteRgb(cube))) grey else cube;
 }
 
 // ---- pixel containers ----
@@ -72,11 +64,18 @@ pub const Rgba = struct {
     }
 };
 
-/// Palette indices, row major. This is what gets sent and displayed.
+/// Palette indices, row major, plus the image's own palette. This is what
+/// gets sent and displayed.
 pub const Image = struct {
     w: u16,
     h: u16,
     px: []u8,
+    palette: [256][3]u8 = @splat(.{ 0, 0, 0 }),
+    ncolors: u16 = 0,
+
+    pub fn rgb(self: *const Image, i: u8) [3]u8 {
+        return self.palette[i];
+    }
 
     pub fn deinit(self: Image, a: Allocator) void {
         a.free(self.px);
@@ -242,13 +241,53 @@ pub fn resize(a: Allocator, src: Rgba, dw: u32, dh: u32) !Rgba {
     return .{ .w = dw, .h = dh, .px = px };
 }
 
-/// Floyd-Steinberg dithering onto the fixed palette; alpha < 128 becomes
-/// transparent.
+/// Picks up to 255 colours for this image (zigimg's octree quantizer) and
+/// Floyd-Steinberg dithers onto them; alpha < 128 becomes transparent.
 pub fn quantize(a: Allocator, src: Rgba) !Image {
     if (src.w > std.math.maxInt(u16) or src.h > std.math.maxInt(u16)) return error.ImageTooLarge;
     const w: usize = src.w;
-    const out = try a.alloc(u8, w * src.h);
-    errdefer a.free(out);
+    const n = w * src.h;
+
+    var img: Image = .{ .w = @intCast(src.w), .h = @intCast(src.h), .px = try a.alloc(u8, n) };
+    errdefer a.free(img.px);
+    {
+        var q = zigimg.OctTreeQuantizer.init(a);
+        defer q.deinit();
+        for (0..n) |i| {
+            const p = src.px[i * 4 ..][0..4];
+            if (p[3] >= 128) try q.addColor(zigimg.color.Rgba32{ .r = p[0], .g = p[1], .b = p[2], .a = 255 });
+        }
+        var buf: [max_colors]zigimg.color.Rgba32 = undefined;
+        const pal = q.makePalette(max_colors, &buf);
+        for (pal, 0..) |c, i| img.palette[i] = .{ c.r, c.g, c.b };
+        img.ncolors = @intCast(pal.len);
+    }
+
+    // Nearest-colour lookups, cached per 5-bit-per-channel bucket.
+    const cache = try a.alloc(u16, 1 << 15);
+    defer a.free(cache);
+    @memset(cache, 0xffff);
+    const Lookup = struct {
+        fn nearest(im: *const Image, c: *[1 << 15]u16, want: [3]i32) u8 {
+            const r: u32 = @intCast(std.math.clamp(want[0], 0, 255));
+            const g: u32 = @intCast(std.math.clamp(want[1], 0, 255));
+            const b: u32 = @intCast(std.math.clamp(want[2], 0, 255));
+            const key = (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3);
+            if (c[key] != 0xffff) return @intCast(c[key]);
+            var best: u8 = 0;
+            var best_d: i32 = std.math.maxInt(i32);
+            for (0..im.ncolors) |i| {
+                const d = dist2(.{ @intCast(r), @intCast(g), @intCast(b) }, im.palette[i]);
+                if (d < best_d) {
+                    best_d = d;
+                    best = @intCast(i);
+                }
+            }
+            c[key] = best;
+            return best;
+        }
+    };
+
     // Error rows, padded by one on each side.
     const cur = try a.alloc([3]i32, w + 2);
     defer a.free(cur);
@@ -260,8 +299,8 @@ pub fn quantize(a: Allocator, src: Rgba) !Image {
     for (0..src.h) |y| {
         for (0..w) |x| {
             const s = src.px[(y * w + x) * 4 ..][0..4];
-            if (s[3] < 128) {
-                out[y * w + x] = transparent;
+            if (s[3] < 128 or img.ncolors == 0) {
+                img.px[y * w + x] = transparent;
                 continue;
             }
             const e = cur[x + 1];
@@ -270,9 +309,9 @@ pub fn quantize(a: Allocator, src: Rgba) !Image {
                 @as(i32, s[1]) + @divTrunc(e[1], 16),
                 @as(i32, s[2]) + @divTrunc(e[2], 16),
             };
-            const idx = nearest(want);
-            out[y * w + x] = idx;
-            const got = paletteRgb(idx);
+            const idx = Lookup.nearest(&img, cache[0 .. 1 << 15], want);
+            img.px[y * w + x] = idx;
+            const got = img.palette[idx];
             for (0..3) |c| {
                 const err = std.math.clamp(want[c] - got[c], -255, 255);
                 cur[x + 2][c] += err * 7;
@@ -284,7 +323,7 @@ pub fn quantize(a: Allocator, src: Rgba) !Image {
         @memcpy(cur, next);
         @memset(next, .{ 0, 0, 0 });
     }
-    return .{ .w = @intCast(src.w), .h = @intCast(src.h), .px = out };
+    return img;
 }
 
 /// Fits w x h inside max_w x max_h keeping the aspect ratio, never growing.
@@ -332,28 +371,49 @@ pub fn prepare(a: Allocator, src: Rgba) !Prepared {
 pub fn encode(a: Allocator, img: Image) ![]u8 {
     const z = try deflate(a, img.px);
     defer a.free(z);
-    const out = try a.alloc(u8, 8 + z.len);
+    const n: usize = @min(img.ncolors, max_colors);
+    const out = try a.alloc(u8, 9 + n * 3 + z.len);
     @memcpy(out[0..4], magic);
     std.mem.writeInt(u16, out[4..6], img.w, .little);
     std.mem.writeInt(u16, out[6..8], img.h, .little);
-    @memcpy(out[8..], z);
+    out[8] = @intCast(n);
+    for (0..n) |i| @memcpy(out[9 + i * 3 ..][0..3], &img.palette[i]);
+    @memcpy(out[9 + n * 3 ..], z);
     return out;
 }
 
 /// Parses a blob from the network. Anything malformed is rejected.
 pub fn decode(a: Allocator, blob: []const u8) !Image {
-    if (blob.len < 8 or !std.mem.eql(u8, blob[0..4], magic)) return error.BadImage;
+    if (blob.len < 8) return error.BadImage;
+    const v1 = std.mem.eql(u8, blob[0..4], magic_v1);
+    if (!v1 and !std.mem.eql(u8, blob[0..4], magic)) return error.BadImage;
     const w = std.mem.readInt(u16, blob[4..6], .little);
     const h = std.mem.readInt(u16, blob[6..8], .little);
     if (w == 0 or h == 0 or w > max_wire_side or h > max_wire_side) return error.BadImage;
-    const n = @as(usize, w) * h;
-    const px = inflate(a, blob[8..], n) catch return error.BadImage;
-    errdefer a.free(px);
-    if (px.len != n) return error.BadImage;
-    for (px) |*p| {
-        if (p.* >= 240) p.* = transparent;
+
+    var img: Image = .{ .w = w, .h = h, .px = &.{} };
+    var body: []const u8 = undefined;
+    if (v1) {
+        for (0..240) |i| img.palette[i] = paletteRgb(@intCast(i));
+        img.ncolors = 240;
+        body = blob[8..];
+    } else {
+        if (blob.len < 9) return error.BadImage;
+        const n: usize = blob[8];
+        if (n > max_colors or blob.len < 9 + n * 3) return error.BadImage;
+        for (0..n) |i| img.palette[i] = blob[9 + i * 3 ..][0..3].*;
+        img.ncolors = @intCast(n);
+        body = blob[9 + n * 3 ..];
     }
-    return .{ .w = w, .h = h, .px = px };
+
+    const count = @as(usize, w) * h;
+    img.px = inflate(a, body, count) catch return error.BadImage;
+    errdefer a.free(img.px);
+    if (img.px.len != count) return error.BadImage;
+    for (img.px) |*p| {
+        if (p.* >= img.ncolors) p.* = transparent;
+    }
+    return img;
 }
 
 // ---- display ----
@@ -403,7 +463,7 @@ pub fn writeSixel(a: Allocator, out: *std.Io.Writer, img: Image, dw: u32, dh: u3
     try out.print("\x1bP0;1;0q\"1;1;{d};{d}", .{ dw, y1 - y0 });
     var it = used.iterator(.{});
     while (it.next()) |c| {
-        const rgb = paletteRgb(@intCast(c));
+        const rgb = img.palette[c];
         try out.print("#{d};2;{d};{d};{d}", .{ c, pct(rgb[0]), pct(rgb[1]), pct(rgb[2]) });
     }
 
@@ -503,24 +563,43 @@ pub fn parseTermReplies(buf: []const u8) TermInfo {
 
 const testing = std.testing;
 
-test "palette lookup" {
-    try testing.expectEqual(@as(u8, 5 * 36), nearest(.{ 255, 0, 0 }));
-    try testing.expectEqual(@as(u8, 215), nearest(.{ 255, 255, 255 }));
-    const g = nearest(.{ 120, 120, 120 });
-    try testing.expect(g >= 216 and g < 240);
+test "quantize keeps an image's own colours" {
+    const a = testing.allocator;
+    var px = [_]u8{ 200, 10, 30, 255, 20, 40, 220, 255, 0, 0, 0, 0 };
+    const img = try quantize(a, .{ .w = 3, .h = 1, .px = &px });
+    defer img.deinit(a);
+    try testing.expectEqual(transparent, img.px[2]);
+    try testing.expectEqual([3]u8{ 200, 10, 30 }, img.rgb(img.px[0]));
+    try testing.expectEqual([3]u8{ 20, 40, 220 }, img.rgb(img.px[1]));
 }
 
 test "blob round trip" {
     const a = testing.allocator;
-    var px: [6]u8 = .{ 1, 2, 3, transparent, 216, 239 };
-    const img: Image = .{ .w = 3, .h = 2, .px = &px };
+    var px: [6]u8 = .{ 0, 1, 2, transparent, 1, 0 };
+    var img: Image = .{ .w = 3, .h = 2, .px = &px, .ncolors = 3 };
+    img.palette[0] = .{ 1, 2, 3 };
+    img.palette[1] = .{ 250, 0, 9 };
+    img.palette[2] = .{ 7, 7, 7 };
     const blob = try encode(a, img);
     defer a.free(blob);
     const back = try decode(a, blob);
     defer back.deinit(a);
     try testing.expectEqualSlices(u8, &px, back.px);
+    try testing.expectEqual(@as(u16, 3), back.ncolors);
+    try testing.expectEqual([3]u8{ 250, 0, 9 }, back.palette[1]);
     try testing.expectError(error.BadImage, decode(a, blob[0 .. blob.len - 3]));
-    try testing.expectError(error.BadImage, decode(a, "CIM1\x00\x00\x01\x00"));
+    try testing.expectError(error.BadImage, decode(a, "CIM2\x00\x00\x01\x00\x00"));
+}
+
+test "legacy CIM1 still decodes with the fixed palette" {
+    const a = testing.allocator;
+    const z = try deflate(a, &.{ 215, 0 });
+    defer a.free(z);
+    const blob = try std.mem.concat(a, u8, &.{ "CIM1\x02\x00\x01\x00", z });
+    defer a.free(blob);
+    const img = try decode(a, blob);
+    defer img.deinit(a);
+    try testing.expectEqual([3]u8{ 255, 255, 255 }, img.rgb(img.px[0]));
 }
 
 test orient {
@@ -558,7 +637,7 @@ test exifOrientation {
 
 test "prepare fits the budget" {
     const a = testing.allocator;
-    const src: Rgba = .{ .w = 640, .h = 480, .px = try a.alloc(u8, 640 * 480 * 4) };
+    const src: Rgba = .{ .w = 1280, .h = 960, .px = try a.alloc(u8, 1280 * 960 * 4) };
     defer src.deinit(a);
     var prng = std.Random.DefaultPrng.init(1);
     prng.random().bytes(src.px); // noise: worst case for compression
@@ -571,7 +650,8 @@ test "prepare fits the budget" {
 test "sixel output" {
     const a = testing.allocator;
     var px = [_]u8{ 0, 215, transparent, 0 };
-    const img: Image = .{ .w = 2, .h = 2, .px = &px };
+    var img: Image = .{ .w = 2, .h = 2, .px = &px, .ncolors = 216 };
+    img.palette[215] = .{ 255, 255, 255 };
     var out: std.Io.Writer.Allocating = .init(a);
     defer out.deinit();
     try writeSixel(a, &out.writer, img, 2, 2, 0, 2);

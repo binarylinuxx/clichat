@@ -246,8 +246,8 @@ pub fn sixelMarker(cell: zt.Cell) ?struct { slot: usize, row: u32 } {
     return .{ .slot = (@as(usize, c.r & 0x07) << 8) | c.g, .row = c.b };
 }
 
-fn paletteColor(i: u8) zt.Color {
-    const v = image.paletteRgb(i);
+fn paletteColor(img: *const image.Image, i: u8) zt.Color {
+    const v = img.rgb(i);
     return rgb(v[0], v[1], v[2]);
 }
 
@@ -260,9 +260,9 @@ fn blockRow(a: Allocator, img: image.Image, fit: image.Fit, row: u32) ![]Span {
         const top = img.sample(xx, row * 2, fit.dw, fit.dh);
         const bot = if (row * 2 + 1 < fit.dh) img.sample(xx, row * 2 + 1, fit.dw, fit.dh) else image.transparent;
         s.* = if (top != image.transparent)
-            .{ .content = "▀", .style = .{ .fg = paletteColor(top), .bg = if (bot != image.transparent) paletteColor(bot) else log_bg } }
+            .{ .content = "▀", .style = .{ .fg = paletteColor(&img, top), .bg = if (bot != image.transparent) paletteColor(&img, bot) else log_bg } }
         else if (bot != image.transparent)
-            .{ .content = "▄", .style = .{ .fg = paletteColor(bot), .bg = log_bg } }
+            .{ .content = "▄", .style = .{ .fg = paletteColor(&img, bot), .bg = log_bg } }
         else
             .{ .content = " " };
     }

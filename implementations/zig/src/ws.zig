@@ -12,7 +12,7 @@ pub const Opcode = enum(u4) {
     _,
 };
 
-const max_message_len = 4 * 1024 * 1024;
+const max_message_len = 16 * 1024 * 1024;
 
 pub const Conn = struct {
     io: std.Io,

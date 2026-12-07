@@ -34,15 +34,19 @@ Server -> client:
 `image: true` on `chat_message` / `dm_message` marks the body as an image
 blob instead of text:
 
-    "CIM1" | width u16le | height u16le | zlib(width*height palette indices)
+    "CIM2" | width u16le | height u16le | n u8 | n*3 palette bytes (RGB)
+           | zlib(width*height palette indices)
 
-Indices 0-215 are a 6x6x6 colour cube (levels 0,51,...,255), 216-239 are
-greys (8 + 10*i), and 255 is transparent. Sides are at most 1024. In public
-rooms the blob is base64; in private rooms and DMs it is encrypted exactly
-like text. The server caps image bodies at 48 KiB, allows 6 images a minute
-per client, and replays only the newest 10 images of a room's history (older
-ones arrive with an empty `message`). Clients render the pixels themselves
-(sixel or half blocks), so a peer can never send raw terminal escapes.
+Each image carries its own palette of up to 255 colours; index 255 (and any
+index >= n) is transparent. Sides are at most 2048 (clients send at most
+640x480). The older `CIM1` blob has no palette and uses a fixed 6x6x6 colour
+cube plus 24 greys; clients still decode it. In public rooms the blob is
+base64; in private rooms and DMs it is encrypted exactly like text. The
+server caps image bodies at 576 KiB (websocket frames at 1 MiB), allows 6
+images a minute per client, and replays only the newest 5 images of a room's
+history (older ones arrive with an empty `message`). Clients render the
+pixels themselves (sixel or half blocks), so a peer can never send raw
+terminal escapes.
 
 ## Private rooms
 An invite link looks like `clichat://<host>/<room-id>#<secret>.<token>`.
