@@ -16,6 +16,17 @@ After the first login the server and username are remembered in
 `~/.config/clichat/config`, so a plain `zig-clichat` connects straight away.
 Set `CLICHAT_PASSWORD` to skip the (non-echoing) password prompt.
 
+## Forgot your password
+Every device you log in on can later reset your password:
+
+```bash
+zig-clichat --recover -u alice     # asks for a new password, then logs in
+```
+
+It works only on a device that has logged in to that account before (and on
+the same server address). `/devices` lists the devices that can do this;
+`/devices forget <id>` (or `all`) removes lost ones.
+
 ## Rooms
 - `#` public room, `◆` private room (end-to-end encrypted), `♟` game room, `@` DM
 - `/join lobby` or `/join clichat://host/<id>#<secret>.<token>` (invite link)

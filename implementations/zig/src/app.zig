@@ -222,6 +222,8 @@ pub const App = struct {
     frame_arena: std.heap.ArenaAllocator,
     utc_offset_s: i64 = 0,
     home: []const u8 = "",
+    /// This device's recovery token for the logged-in account (hex).
+    device_token: [64]u8 = @splat('0'),
 
     image_mode: ImageMode = .blocks,
     /// Set by CLICHAT_IMAGES or /images; skips terminal detection.
@@ -246,6 +248,7 @@ pub const App = struct {
         username: []const u8,
         utc_offset_s: i64 = 0,
         home: []const u8 = "",
+        device_token: [64]u8 = @splat('0'),
         image_mode: ?ImageMode = null,
     };
 
@@ -264,6 +267,7 @@ pub const App = struct {
             .frame_arena = .init(o.allocator),
             .utc_offset_s = o.utc_offset_s,
             .home = o.home,
+            .device_token = o.device_token,
             .image_mode = o.image_mode orelse .blocks,
             .image_mode_forced = o.image_mode != null,
         };
@@ -867,6 +871,7 @@ pub const App = struct {
             .scores => try self.printScores(ev.message orelse "", ev.scores orelse &.{}),
             .invite_created => try self.onInviteCreated(ev),
             .invite_list => try self.printInvites(ev.invites orelse &.{}),
+            .device_list => try self.printDevices(ev.message, ev.devices orelse &.{}),
             .rate_limited => try self.showPopup(" slow down ", ev.message orelse "rate limited", ev.retry_after orelse 60),
             .@"error" => {
                 const idx = (if (ev.room) |r| self.findRoom(r) else null) orelse self.active;
@@ -1037,6 +1042,23 @@ pub const App = struct {
                     std.fmt.bufPrint(&uses, "{d}/{d}", .{ i.uses, i.max_uses }) catch "?"
                 else
                     std.fmt.bufPrint(&uses, "{d}", .{i.uses}) catch "?",
+            });
+        }
+    }
+
+    fn printDevices(self: *App, msg: ?[]const u8, devices: []const proto.DeviceInfo) !void {
+        if (msg) |m| try self.system("{s}", .{m});
+        if (devices.len == 0) return self.system("No devices can recover {s}. Log in again on a device to add it.", .{self.username});
+        try self.system("Devices that can reset {s}'s password (remove with /devices forget <id|all>):", .{self.username});
+        const now = nowMs(self.io);
+        for (devices) |d| {
+            var added: [32]u8 = undefined;
+            var used: [32]u8 = undefined;
+            try self.system("  {s}  added {s} ago, last used {s} ago{s}", .{
+                d.id,
+                fmtDuration(&added, @divTrunc(now - d.created_at, 1000)),
+                fmtDuration(&used, @divTrunc(now - d.last_used, 1000)),
+                if (d.current) "  (this device)" else "",
             });
         }
     }

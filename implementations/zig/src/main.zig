@@ -14,6 +14,8 @@ const usage =
     \\  -s, --server URL   server to connect to (default: last used, else chat.zapzig.org)
     \\  -u, --user NAME    username (default: last used)
     \\  -r, --register     create a new account instead of logging in
+    \\      --recover      forgot your password: set a new one, proving ownership
+    \\                     with this device (works on any device you logged in on)
     \\  -h, --help         show this help
     \\
     \\Set CLICHAT_PASSWORD to skip the password prompt.
@@ -25,6 +27,7 @@ const Options = struct {
     server: ?[]const u8 = null,
     user: ?[]const u8 = null,
     register: bool = false,
+    recover: bool = false,
 };
 
 fn parseArgs(args: std.process.Args, stdout: *std.Io.Writer) !?Options {
@@ -37,6 +40,8 @@ fn parseArgs(args: std.process.Args, stdout: *std.Io.Writer) !?Options {
             return null;
         } else if (std.mem.eql(u8, arg, "-r") or std.mem.eql(u8, arg, "--register")) {
             opts.register = true;
+        } else if (std.mem.eql(u8, arg, "--recover")) {
+            opts.recover = true;
         } else if (std.mem.eql(u8, arg, "-s") or std.mem.eql(u8, arg, "--server")) {
             opts.server = it.next() orelse return error.MissingServer;
         } else if (std.mem.eql(u8, arg, "-u") or std.mem.eql(u8, arg, "--user")) {
@@ -145,7 +150,7 @@ pub fn main(init: std.process.Init) !void {
     defer settings.deinit(allocator);
 
     // With saved settings and no flags, connect straight away.
-    const use_saved = opts.server == null and opts.user == null and !opts.register and
+    const use_saved = opts.server == null and opts.user == null and !opts.register and !opts.recover and
         settings.server != null and settings.user != null;
     if (use_saved) try stdout.print("Using saved server and user (pass --server/--user to change).\n", .{});
 
@@ -176,7 +181,7 @@ pub fn main(init: std.process.Init) !void {
     const conn = &session.conn;
 
     const known_user = if (settings.user) |saved| if (opts.user) |u| std.ascii.eqlIgnoreCase(saved, u) else true else false;
-    var register = opts.register or (!use_saved and !known_user and !try p.yes("Do you have an account?", true));
+    var register = !opts.recover and (opts.register or (!use_saved and !known_user and !try p.yes("Do you have an account?", true)));
 
     const username = if (opts.user) |u|
         try allocator.dupe(u8, u)
@@ -192,9 +197,45 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
+    // This device's recovery token for this account on this server.
+    const device_secret = try config.deviceSecret(allocator, io, cfg_dir);
+    const device_hex = std.fmt.bytesToHex(crypto.deviceToken(device_secret, ws.hostOf(ws_url), username), .lower);
+
     var env_password = init.environ_map.get("CLICHAT_PASSWORD");
     var attempts: usize = 0;
-    const authed_user = while (attempts < 3) : (attempts += 1) {
+    const authed_user = if (opts.recover) recover: {
+        try stdout.print("Recovering {s}: this works only on a device you have logged in with before.\n", .{username});
+        while (attempts < 3) : (attempts += 1) {
+            const pw = try p.askHidden("New password");
+            defer {
+                @memset(pw, 0);
+                allocator.free(pw);
+            }
+            const again = try p.askHidden("Repeat new password");
+            defer {
+                @memset(again, 0);
+                allocator.free(again);
+            }
+            if (!std.mem.eql(u8, pw, again)) {
+                try stdout.writeAll("Passwords do not match.\n");
+                continue;
+            }
+            try conn.sendJson(proto.Out{ .type = "auth_recover", .username = username, .password = pw, .access = &device_hex });
+            switch (try waitAuth(allocator, conn)) {
+                .ok => |name| {
+                    try stdout.writeAll("Password changed.\n");
+                    break :recover name;
+                },
+                .failed => |msg| {
+                    defer allocator.free(msg);
+                    try stdout.print("{s}\n", .{msg});
+                    return;
+                },
+            }
+        }
+        try stdout.writeAll("Too many attempts.\n");
+        return;
+    } else while (attempts < 3) : (attempts += 1) {
         const password = if (env_password) |pw| try allocator.dupe(u8, pw) else try p.askHidden("Password");
         env_password = null;
         defer {
@@ -217,6 +258,7 @@ pub fn main(init: std.process.Init) !void {
                     register = false;
                 }
                 try stdout.print("{s}\n", .{msg});
+                if (!register) try stdout.print("Forgot it? Run: zig-clichat --recover -u {s} (on a device you used before)\n", .{username});
             },
         }
     } else {
@@ -230,6 +272,8 @@ pub fn main(init: std.process.Init) !void {
     const identity = try crypto.Identity.loadOrGenerate(allocator, io, cfg_dir);
     var pk_buf: [44]u8 = undefined;
     try conn.sendJson(proto.Out{ .type = "pubkey_announce", .pubkey = identity.publicB64(&pk_buf) });
+    // Let this device recover the account later (server keeps a salted hash).
+    try conn.sendJson(proto.Out{ .type = "device_enroll", .access = &device_hex });
 
     var keyring = try config.Keyring.load(allocator, io, cfg_dir);
     defer keyring.deinit();
@@ -255,6 +299,7 @@ pub fn main(init: std.process.Init) !void {
         .username = authed_user,
         .utc_offset_s = utcOffsetSeconds(io),
         .home = init.environ_map.get("HOME") orelse "",
+        .device_token = device_hex,
         .image_mode = if (init.environ_map.get("CLICHAT_IMAGES")) |v| std.meta.stringToEnum(app_mod.ImageMode, v) else null,
     });
     defer app.deinit();

@@ -24,6 +24,7 @@ type inboundEvent struct {
 	Move      string `json:"move,omitempty"`
 	Encrypted bool   `json:"encrypted,omitempty"`
 	Image     bool   `json:"image,omitempty"` // message/payload is a clichat image blob
+	Device    string `json:"device,omitempty"` // device id, or "all" (device_forget)
 }
 
 type outboundEvent struct {
@@ -49,6 +50,7 @@ type outboundEvent struct {
 	Invites    []inviteInfo  `json:"invites,omitempty"`
 	Encrypted  bool          `json:"encrypted,omitempty"`
 	Image      bool          `json:"image,omitempty"`
+	Devices    []deviceInfo  `json:"devices,omitempty"`
 	RetryAfter int64         `json:"retry_after,omitempty"` // seconds
 }
 
@@ -106,4 +108,14 @@ type scoreRow struct {
 	Wins     int    `json:"wins"`
 	Losses   int    `json:"losses"`
 	Draws    int    `json:"draws"`
+}
+
+// deviceInfo describes a device that can recover an account. The device's
+// secret never leaves it; the server keeps only a salted BLAKE3 of a token
+// derived from it.
+type deviceInfo struct {
+	ID        string `json:"id"`
+	CreatedAt int64  `json:"created_at"` // unix ms
+	LastUsed  int64  `json:"last_used"`  // unix ms
+	Current   bool   `json:"current,omitempty"`
 }

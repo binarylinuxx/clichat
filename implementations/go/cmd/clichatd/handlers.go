@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"hash/fnv"
 	"log"
 	"regexp"
@@ -37,6 +38,10 @@ func actionBucket(c *client) *rateLimiter { return &c.actionLimit }
 var routes = map[string]route{
 	"auth_register":   {fn: (*server).handleRegister},
 	"auth_login":      {fn: (*server).handleLogin},
+	"auth_recover":    {fn: (*server).handleRecover, limiter: actionBucket},
+	"device_enroll":   {fn: (*server).handleDeviceEnroll, auth: true, limiter: actionBucket},
+	"device_list":     {fn: (*server).handleDeviceList, auth: true},
+	"device_forget":   {fn: (*server).handleDeviceForget, auth: true, limiter: actionBucket},
 	"pubkey_announce": {fn: (*server).handlePubkey, auth: true},
 	"chat_message":    {fn: (*server).handleChat, auth: true, limiter: chatBucket},
 	"dm_request":      {fn: (*server).handleDmSignal, auth: true, limiter: actionBucket},
@@ -175,15 +180,12 @@ func (s *server) handleRegister(c *client, in *inboundEvent) {
 	}
 	username := strings.TrimSpace(in.Username)
 	fail := func(msg string) { _ = c.send(outboundEvent{Type: "auth_result", Message: msg}) }
-	switch {
-	case !usernameRe.MatchString(username):
+	if !usernameRe.MatchString(username) {
 		fail("Username must be 3-24 characters: letters, digits, _ . -")
 		return
-	case len(in.Password) < 6:
-		fail("Password must be at least 6 characters")
-		return
-	case len(in.Password) > 72:
-		fail("Password must be at most 72 bytes")
+	}
+	if msg := passwordProblem(in.Password); msg != "" {
+		fail(msg)
 		return
 	}
 	if existing, err := s.db.findUser(username); err != nil || existing != nil {
@@ -222,6 +224,146 @@ func (s *server) handleLogin(c *client, in *inboundEvent) {
 	now := time.Now().UnixMilli()
 	_ = s.db.updateLastLogin(u.Username, now)
 	s.completeAuth(c, u.Username, now)
+}
+
+func passwordProblem(pw string) string {
+	switch {
+	case len(pw) < 6:
+		return "Password must be at least 6 characters"
+	case len(pw) > 72:
+		return "Password must be at most 72 bytes"
+	}
+	return ""
+}
+
+// ---- devices and password recovery ----
+//
+// Every device that logs in enrolls a 32-byte token derived (client side)
+// from its own secret, the server host and the username. The server keeps
+// only a fresh random salt and BLAKE3-keyed(salt, token) per device, like
+// invite tokens. Presenting a matching token proves the request comes from a
+// device that was used with the account, which is enough to set a new
+// password. Users list and remove their devices with device_list and
+// device_forget, so a lost device can be cut off.
+
+const maxDevices = 20
+
+// matchDevice returns the id of the user's device whose hash matches token.
+// Every stored hash is compared in constant time.
+func (s *server) matchDevice(username string, token []byte) (string, bool) {
+	devs, err := s.db.userDevices(username)
+	if err != nil {
+		return "", false
+	}
+	found := ""
+	for _, d := range devs {
+		if subtle.ConstantTimeCompare(accessHash(d.Salt, token), d.TokenHash) == 1 {
+			found = d.ID
+		}
+	}
+	return found, found != ""
+}
+
+func (s *server) handleRecover(c *client, in *inboundEvent) {
+	if _, _, authed := s.hub.identity(c); authed {
+		c.fail("Already logged in")
+		return
+	}
+	fail := func(msg string) { _ = c.send(outboundEvent{Type: "auth_result", Message: msg}) }
+	token, ok := decodeAccess(in.Access)
+	if !ok {
+		fail("This device has no recovery key")
+		return
+	}
+	if msg := passwordProblem(in.Password); msg != "" {
+		fail(msg)
+		return
+	}
+	const nope = "Recovery failed: this device was never used with that account, or it was removed"
+	u, err := s.db.findUser(strings.TrimSpace(in.Username))
+	if err != nil || u == nil {
+		fail(nope)
+		return
+	}
+	id, ok := s.matchDevice(u.Username, token)
+	if !ok {
+		log.Printf("recovery refused for %s: unknown device", u.Username)
+		fail(nope)
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+	if err != nil || s.db.setPassword(u.Username, string(hash)) != nil {
+		fail("Recovery failed")
+		return
+	}
+	now := time.Now().UnixMilli()
+	_ = s.db.touchDevice(id, now)
+	_ = s.db.updateLastLogin(u.Username, now)
+	log.Printf("password recovered for %s with device %s", u.Username, id)
+	s.completeAuth(c, u.Username, now)
+}
+
+func (s *server) handleDeviceEnroll(c *client, in *inboundEvent) {
+	username, _, _ := s.hub.identity(c)
+	token, ok := decodeAccess(in.Access)
+	if !ok {
+		c.fail("Invalid device key")
+		return
+	}
+	now := time.Now().UnixMilli()
+	if id, ok := s.matchDevice(username, token); ok {
+		_ = s.db.touchDevice(id, now)
+		return
+	}
+	salt := make([]byte, 32)
+	_, _ = rand.Read(salt)
+	d := deviceRecord{ID: randomHex(4), Salt: salt, TokenHash: accessHash(salt, token), CreatedAt: now, LastUsed: now}
+	if err := s.db.addDevice(username, d, maxDevices); err != nil {
+		log.Printf("enroll device for %s: %v", username, err)
+	}
+}
+
+// deviceList sends the user's devices, marking the one whose token is
+// current (if the client sent it).
+func (s *server) deviceList(c *client, username string, current []byte, msg string) {
+	devs, err := s.db.userDevices(username)
+	if err != nil {
+		c.fail("Could not load devices")
+		return
+	}
+	infos := make([]deviceInfo, len(devs))
+	for i, d := range devs {
+		infos[i] = deviceInfo{ID: d.ID, CreatedAt: d.CreatedAt, LastUsed: d.LastUsed}
+		if current != nil && subtle.ConstantTimeCompare(accessHash(d.Salt, current), d.TokenHash) == 1 {
+			infos[i].Current = true
+		}
+	}
+	_ = c.send(outboundEvent{Type: "device_list", Devices: infos, Message: msg})
+}
+
+func (s *server) handleDeviceList(c *client, in *inboundEvent) {
+	username, _, _ := s.hub.identity(c)
+	token, _ := decodeAccess(in.Access)
+	s.deviceList(c, username, token, "")
+}
+
+func (s *server) handleDeviceForget(c *client, in *inboundEvent) {
+	username, _, _ := s.hub.identity(c)
+	id := strings.TrimSpace(in.Device)
+	if id == "" {
+		c.fail("Which device? Give its id, or all")
+		return
+	}
+	if id == "all" {
+		id = ""
+	}
+	n, err := s.db.removeDevices(username, id)
+	if err != nil {
+		c.fail("Could not remove devices")
+		return
+	}
+	token, _ := decodeAccess(in.Access)
+	s.deviceList(c, username, token, fmt.Sprintf("Removed %d device(s)", n))
 }
 
 func (s *server) completeAuth(c *client, username string, now int64) {

@@ -11,7 +11,10 @@ JSON events over WebSocket (`/ws`), one object per text message, each with a
 `go/cmd/clichatd/protocol.go` and `zig/src/protocol.zig`.
 
 Client -> server:
-- auth: `auth_register`, `auth_login`, `pubkey_announce`
+- auth: `auth_register`, `auth_login`, `auth_recover` (`username`, `access`,
+  `password` = new), `pubkey_announce`
+- devices: `device_enroll` (`access`), `device_list` (`access`, to mark the
+  current device), `device_forget` (`device` = id or `all`)
 - chat: `chat_message` (`room`, `message`, `encrypted`, `image`)
 - DMs: `dm_request`, `dm_accept`, `dm_decline`, `dm_message` (`to`, `payload`, `image`)
 - rooms: `room_create` (`name`, `kind`, `private`), `room_join` (`room`, `access`),
@@ -28,6 +31,7 @@ Server -> client:
   `room_list`, `room_members`, `room_notice`
 - `game_state`, `scores`
 - `invite_created` (`invite`), `invite_list` (`invites`)
+- `device_list` (`devices`, optional `message`)
 - `rate_limited` (`retry_after` seconds), `error`
 
 ## Images
@@ -47,6 +51,20 @@ images a minute per client, and replays only the newest 5 images of a room's
 history (older ones arrive with an empty `message`). Clients render the
 pixels themselves (sixel or half blocks), so a peer can never send raw
 terminal escapes.
+
+## Password recovery
+Each client keeps a random 32-byte device secret (`~/.config/clichat/device`,
+0600). For an account it derives
+`token = BLAKE3-KDF("clichat 2026-12 device recovery token", secret || host || 0 || username)`
+(host and username lowercased) and enrolls it with `device_enroll` after
+every login. The server stores only a fresh 32-byte salt and
+`BLAKE3-keyed(salt, token)` per device (at most 20 per account), the same
+scheme as invite tokens. `auth_recover` with a token that matches one of the
+account's devices (compared in constant time) sets the new password and logs
+in. The secret never leaves the device, and because the token is bound to
+the host, one server cannot replay it against another. Anyone with a copy of
+the device secret can reset the password, so `/devices forget` removes lost
+devices.
 
 ## Private rooms
 An invite link looks like `clichat://<host>/<room-id>#<secret>.<token>`.

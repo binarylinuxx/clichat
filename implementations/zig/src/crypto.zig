@@ -22,6 +22,7 @@ const b64url = std.base64.url_safe_no_pad;
 const kdf_dm = "clichat 2026-10 dm message key";
 const kdf_room_access = "clichat 2026-10 private room access token";
 const kdf_room_key = "clichat 2026-10 private room message key";
+const kdf_device = "clichat 2026-12 device recovery token";
 
 pub const Identity = struct {
     secret_key: [32]u8,
@@ -67,6 +68,26 @@ fn kdf(context: []const u8, parts: []const []const u8) [32]u8 {
     var out: [32]u8 = undefined;
     h.final(&out);
     return out;
+}
+
+/// The recovery token this device presents for one account on one server.
+/// Derived from the device secret, so the secret itself never leaves the
+/// device, and a token given to one server is useless on another.
+pub fn deviceToken(secret: [32]u8, host: []const u8, username: []const u8) [32]u8 {
+    var h = Blake3.initKdf(kdf_device, .{});
+    h.update(&secret);
+    for (host) |c| h.update(&.{std.ascii.toLower(c)});
+    h.update(&.{0});
+    for (username) |c| h.update(&.{std.ascii.toLower(c)});
+    var out: [32]u8 = undefined;
+    h.final(&out);
+    return out;
+}
+
+test deviceToken {
+    const s: [32]u8 = @splat(7);
+    try std.testing.expectEqual(deviceToken(s, "Chat.Example", "Alice"), deviceToken(s, "chat.example", "alice"));
+    try std.testing.expect(!std.mem.eql(u8, &deviceToken(s, "a", "bc"), &deviceToken(s, "ab", "c")));
 }
 
 pub fn encodeAlloc(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {

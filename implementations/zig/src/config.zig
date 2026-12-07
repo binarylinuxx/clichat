@@ -139,3 +139,20 @@ pub const Keyring = struct {
         try writeAll(self.allocator, self.io, self.dir, "rooms", out.written(), 0o600);
     }
 };
+
+/// This device's recovery secret (32 random bytes, hex in `device`, 0600),
+/// created on first use. Lets the device prove it was used with an account.
+pub fn deviceSecret(allocator: std.mem.Allocator, io: std.Io, dir: []const u8) ![32]u8 {
+    var secret: [32]u8 = undefined;
+    if (try readAll(allocator, io, dir, "device")) |data| {
+        defer allocator.free(data);
+        const hex = std.mem.trim(u8, data, " \t\r\n");
+        if (hex.len == 64) {
+            if (std.fmt.hexToBytes(&secret, hex)) |_| return secret else |_| {}
+        }
+    }
+    io.random(&secret);
+    const hex = std.fmt.bytesToHex(secret, .lower);
+    try writeAll(allocator, io, dir, "device", &hex, 0o600);
+    return secret;
+}

@@ -409,3 +409,46 @@ func TestImages(t *testing.T) {
 		t.Fatalf("%+v", hist)
 	}
 }
+
+func TestDeviceRecovery(t *testing.T) {
+	url := startServer(t)
+	alice := dial(t, url)
+	alice.register("alice")
+	device := randomToken()
+	alice.send(inboundEvent{Type: "device_enroll", Access: device})
+	alice.send(inboundEvent{Type: "device_enroll", Access: device}) // same device twice: one entry
+	alice.send(inboundEvent{Type: "device_list", Access: device})
+	if ev := alice.expect("device_list"); len(ev.Devices) != 1 || !ev.Devices[0].Current {
+		t.Fatalf("devices %+v", ev.Devices)
+	}
+
+	// A device that was never used with the account cannot recover it.
+	mallory := dial(t, url)
+	mallory.send(inboundEvent{Type: "auth_recover", Username: "alice", Access: randomToken(), Password: "stolen1"})
+	if ev := mallory.expect("auth_result"); ev.Success {
+		t.Fatal("unknown device recovered the account")
+	}
+
+	// Alice's device sets a new password and is logged in.
+	again := dial(t, url)
+	again.send(inboundEvent{Type: "auth_recover", Username: "ALICE", Access: device, Password: "newpass1"})
+	if ev := again.expect("auth_result"); !ev.Success || ev.Username != "alice" {
+		t.Fatalf("recovery: %+v", ev)
+	}
+	fresh := dial(t, url)
+	fresh.send(inboundEvent{Type: "auth_login", Username: "alice", Password: "newpass1"})
+	if ev := fresh.expect("auth_result"); !ev.Success {
+		t.Fatalf("login with recovered password: %q", ev.Message)
+	}
+
+	// Forgetting the device disables recovery from it.
+	fresh.send(inboundEvent{Type: "device_forget", Device: "all"})
+	if ev := fresh.expect("device_list"); len(ev.Devices) != 0 {
+		t.Fatalf("devices after forget %+v", ev.Devices)
+	}
+	late := dial(t, url)
+	late.send(inboundEvent{Type: "auth_recover", Username: "alice", Access: device, Password: "another1"})
+	if ev := late.expect("auth_result"); ev.Success {
+		t.Fatal("forgotten device still recovered the account")
+	}
+}

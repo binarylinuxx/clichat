@@ -56,6 +56,13 @@ pub const InviteInfo = struct {
     uses: u32 = 0,
 };
 
+pub const DeviceInfo = struct {
+    id: []const u8,
+    created_at: i64 = 0,
+    last_used: i64 = 0,
+    current: bool = false,
+};
+
 pub const Score = struct {
     username: []const u8,
     game: []const u8,
@@ -84,6 +91,7 @@ pub const In = struct {
     scores: ?[]const Score = null,
     invite: ?InviteInfo = null,
     invites: ?[]const InviteInfo = null,
+    devices: ?[]const DeviceInfo = null,
     encrypted: ?bool = null,
     image: ?bool = null,
     retry_after: ?i64 = null,
@@ -109,6 +117,7 @@ pub const In = struct {
         scores,
         invite_created,
         invite_list,
+        device_list,
         rate_limited,
         @"error",
     };
@@ -139,6 +148,7 @@ pub const Out = struct {
     move: ?[]const u8 = null,
     encrypted: ?bool = null,
     image: ?bool = null,
+    device: ?[]const u8 = null,
 };
 
 pub fn parse(arena: std.mem.Allocator, bytes: []const u8) !In {

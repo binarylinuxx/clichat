@@ -93,6 +93,15 @@ CREATE TABLE IF NOT EXISTS room_invites (
   uses INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS user_devices (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  salt BLOB NOT NULL,
+  token_hash BLOB NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_used INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS game_scores (
   username TEXT NOT NULL COLLATE NOCASE,
   game TEXT NOT NULL,
@@ -513,4 +522,73 @@ func (s *store) topScores(game string, limit int) ([]scoreRow, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// ---- devices (password recovery) ----
+
+type deviceRecord struct {
+	ID        string
+	Salt      []byte
+	TokenHash []byte
+	CreatedAt int64
+	LastUsed  int64
+}
+
+func (s *store) userDevices(username string) ([]deviceRecord, error) {
+	rows, err := s.db.Query(
+		`SELECT id, salt, token_hash, created_at, last_used FROM user_devices
+		 WHERE lower(username) = lower(?) ORDER BY last_used DESC`, username)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []deviceRecord
+	for rows.Next() {
+		var d deviceRecord
+		if err := rows.Scan(&d.ID, &d.Salt, &d.TokenHash, &d.CreatedAt, &d.LastUsed); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// addDevice stores a device and keeps only the max most recently used ones.
+func (s *store) addDevice(username string, d deviceRecord, max int) error {
+	if _, err := s.db.Exec(
+		`INSERT INTO user_devices (id, username, salt, token_hash, created_at, last_used) VALUES (?, ?, ?, ?, ?, ?)`,
+		d.ID, username, d.Salt, d.TokenHash, d.CreatedAt, d.LastUsed,
+	); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(
+		`DELETE FROM user_devices WHERE lower(username) = lower(?) AND id NOT IN
+		 (SELECT id FROM user_devices WHERE lower(username) = lower(?) ORDER BY last_used DESC LIMIT ?)`,
+		username, username, max)
+	return err
+}
+
+func (s *store) touchDevice(id string, now int64) error {
+	_, err := s.db.Exec(`UPDATE user_devices SET last_used = ? WHERE id = ?`, now, id)
+	return err
+}
+
+// removeDevices deletes one device (id) or all of them (id == "").
+func (s *store) removeDevices(username, id string) (int64, error) {
+	var res interface{ RowsAffected() (int64, error) }
+	var err error
+	if id == "" {
+		res, err = s.db.Exec(`DELETE FROM user_devices WHERE lower(username) = lower(?)`, username)
+	} else {
+		res, err = s.db.Exec(`DELETE FROM user_devices WHERE lower(username) = lower(?) AND id = ?`, username, id)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func (s *store) setPassword(username, hash string) error {
+	_, err := s.db.Exec(`UPDATE users SET password_hash = ? WHERE lower(username) = lower(?)`, hash, username)
+	return err
 }

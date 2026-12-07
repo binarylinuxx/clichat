@@ -21,6 +21,7 @@ pub const table = [_]Command{
     .{ .name = "invite", .usage = "[lifetime] [max-uses]", .help = "new invite link for this private room, e.g. /invite 2h 1 (default 24h; 5m-30d)", .run = invite },
     .{ .name = "invites", .usage = "", .help = "list live invites for this private room", .run = invites },
     .{ .name = "revoke", .usage = "<invite-id | all>", .help = "revoke an invite (owner: any; members: their own)", .run = revoke },
+    .{ .name = "devices", .usage = "[forget <id|all>]", .help = "devices that can reset your password (--recover); forget lost ones", .run = devices },
     .{ .name = "who", .aliases = &.{ "members", "names" }, .usage = "", .help = "members of the current room", .run = who },
     .{ .name = "online", .usage = "", .help = "everyone online right now", .run = online },
     .{ .name = "msg", .aliases = &.{ "w", "tell" }, .usage = "<user> <text>", .help = "send an encrypted DM", .run = msg },
@@ -330,4 +331,11 @@ test splitWord {
     const a, const b = splitWord("  msg   alice hi there ");
     try std.testing.expectEqualStrings("msg", a);
     try std.testing.expectEqualStrings("alice hi there", b);
+}
+
+fn devices(app: *App, args: []const u8) !void {
+    if (args.len == 0) return app.send(.{ .type = "device_list", .access = &app.device_token });
+    const sub_cmd, const rest = splitWord(args);
+    if (!std.ascii.eqlIgnoreCase(sub_cmd, "forget") or rest.len == 0) return error.Usage;
+    try app.send(.{ .type = "device_forget", .device = rest, .access = &app.device_token });
 }
