@@ -1,10 +1,11 @@
 .{
     .name = .zig,
-    .version = "0.15.2",
+    .version = "0.17.0",
+    .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .zigtui = .{
-            .url = "git+https://codeberg.org/blx/zigtui.git#0ee30a555226f80e46142f60ca504279b7c352de",
-            .hash = "N-V-__8AACKFAQDCb-Zx29DKE4bulcf5ghnD8MVMsu5-r3Ry",
+            .url = "git+https://codeberg.org/blx/zigtui.git#ea4476edd5b83852a8e2588bc0a9f763f15186e3",
+            .hash = "N-V-__8AAGuKAQAWlAO1N6yQMKu8SrcsZx3R-Tf7UqEFjBAB",
         },
     },
     .paths = .{""},

@@ -154,12 +154,12 @@ fn readServerFrame(conn: *WsConn) !Frame {
     return .{ .opcode = opcode, .payload = payload };
 }
 
-fn connectWebSocket(allocator: std.mem.Allocator, ws_url: []const u8, random: std.Random) !struct {
+fn connectWebSocket(allocator: std.mem.Allocator, io: std.Io, ws_url: []const u8, random: std.Random) !struct {
     client: std.http.Client,
     request: std.http.Client.Request,
     conn: WsConn,
 } {
-    var client: std.http.Client = .{ .allocator = allocator };
+    var client: std.http.Client = .{ .allocator = allocator, .io = io };
 
     const uri = try std.Uri.parse(ws_url);
     var key_raw: [16]u8 = undefined;
@@ -201,23 +201,21 @@ fn connectWebSocket(allocator: std.mem.Allocator, ws_url: []const u8, random: st
     };
 }
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
     const allocator = std.heap.page_allocator;
 
-    var prng = std.Random.DefaultPrng.init(@intCast(std.time.nanoTimestamp()));
+    const now_ns = std.Io.Clock.real.now(init.io).nanoseconds;
+    var prng = std.Random.DefaultPrng.init(@intCast(now_ns));
     const random = prng.random();
 
     const ws_url = try toWsUrl(allocator, "https://chat.zapzig.org");
     defer allocator.free(ws_url);
 
     std.debug.print("[probe] connecting to {s}\n", .{ws_url});
-    var ws = try connectWebSocket(allocator, ws_url, random);
-    // NOTE: In Zig 0.15.2 this upgraded websocket request can panic on teardown
-    // inside std.http.Client deinit paths. Keep this prototype process-scoped and
-    // let process exit reclaim resources.
+    var ws = try connectWebSocket(allocator, init.io, ws_url, random);
 
     var uname_buf: [64]u8 = undefined;
-    const username = try std.fmt.bufPrint(&uname_buf, "zig_probe_{d}", .{std.time.timestamp()});
+    const username = try std.fmt.bufPrint(&uname_buf, "zig_probe_{d}", .{@divFloor(now_ns, std.time.ns_per_s)});
 
     try sendJson(&ws.conn, random, .{
         .type = "auth_register",

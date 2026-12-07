@@ -42,16 +42,18 @@ coverage/
 *.prof
 *.pprof
 
-# Rust
-implementations/rust/target/
-
 # Zig
 implementations/zig/zig-cache/
 implementations/zig/.zig-cache/
 implementations/zig/zig-out/
+implementations/zig/zig-pkg/
 
 # Legacy JS/Bun artifacts
 node_modules/
 bun.lockb
 .npm/
 .pnpm-store/
+
+# Nix
+result
+result-*

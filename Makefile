@@ -1,20 +1,28 @@
-GO_SERVER_DIR  := implementations/go/cmd/clichatd
-RUST_CLIENT_DIR := implementations/rust
-CLIENT_BIN     := clichat
+GO_DIR         := implementations/go
+ZIG_CLIENT_DIR := implementations/zig
+CLIENT_BIN     := zig-clichat
 
-.PHONY: run-server run-client build-client
+.PHONY: run-server run-client build-client test test-server test-client
 
 run-server:
-	go run $(GO_SERVER_DIR)/main.go
+	cd $(GO_DIR) && go run ./cmd/clichatd
 
 run-client:
-	cargo run --manifest-path $(RUST_CLIENT_DIR)/Cargo.toml
+	zig build --build-file $(ZIG_CLIENT_DIR)/build.zig run
 
 build-client:
-	cargo build --manifest-path $(RUST_CLIENT_DIR)/Cargo.toml
+	zig build --build-file $(ZIG_CLIENT_DIR)/build.zig
 
 run-client-bin:
-	./$(RUST_CLIENT_DIR)/target/debug/$(CLIENT_BIN)
+	./$(ZIG_CLIENT_DIR)/zig-out/bin/$(CLIENT_BIN)
 
 run-client-release:
-	cargo run --release --manifest-path $(RUST_CLIENT_DIR)/Cargo.toml
+	zig build --build-file $(ZIG_CLIENT_DIR)/build.zig run -Doptimize=ReleaseSafe
+
+test: test-server test-client
+
+test-server:
+	cd $(GO_DIR) && go test -race ./...
+
+test-client:
+	zig build --build-file $(ZIG_CLIENT_DIR)/build.zig test
