@@ -2,6 +2,8 @@
   lib,
   stdenvNoCC,
   fetchurl,
+  fetchFromGitHub,
+  linkFarm,
 }:
 
 let
@@ -46,25 +48,31 @@ let
       && lib.cleanSourceFilter path type;
   };
 
-  # Dependencies from build.zig.zon (zigtui, zigimg). Update the hash after changing
-  # them: set it to lib.fakeHash, build, and copy the hash from the error.
-  deps = stdenvNoCC.mkDerivation {
-    name = "zig-clichat-deps";
-    inherit src;
-    nativeBuildInputs = [ zig ];
-    dontConfigure = true;
-    dontFixup = true;
-    buildPhase = ''
-      export ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig-global
-      zig build --fetch
-    '';
-    installPhase = ''
-      mv $ZIG_GLOBAL_CACHE_DIR/p $out
-    '';
-    outputHashMode = "recursive";
-    outputHashAlgo = "sha256";
-    outputHash = "sha256-w5DHUe07LWMPeO6AZGxM0GDapS0GDJhEOraUlHdHTMI=";
-  };
+  # Dependencies from build.zig.zon, fetched by Nix (the sandbox has no CA
+  # certificates for zig's own fetcher). Each entry is named by its zig
+  # package hash from build.zig.zon; `zig build --system` then uses them
+  # without touching the network. Keep revs in sync with build.zig.zon.
+  deps = linkFarm "zig-clichat-deps" [
+    {
+      name = "N-V-__8AAGuKAQAWlAO1N6yQMKu8SrcsZx3R-Tf7UqEFjBAB";
+      # GitHub mirror of codeberg.org/blx/zigtui
+      path = fetchFromGitHub {
+        owner = "binarylinuxx";
+        repo = "zigtui";
+        rev = "ea4476edd5b83852a8e2588bc0a9f763f15186e3";
+        hash = "sha256-9xfE9hP94VUuuHGJxev7qPqeVRm1jm1BgTnxQqN0JF8=";
+      };
+    }
+    {
+      name = "zigimg-0.1.0-8_eo2k2sGAA2W-wzlu9NVeIXOhzDrOde9ZiRoHsv15FN";
+      path = fetchFromGitHub {
+        owner = "zigimg";
+        repo = "zigimg";
+        rev = "7bc6e14b9af263ba28b6ff9cc02c1bc456363bd3";
+        hash = "sha256-IENYcvo6ntPXQ6k3vly3YbJZHFFW91cYJ8K7WvAp5k0=";
+      };
+    }
+  ];
 
   # Static musl binary: no dynamic loader to find at runtime, runs on NixOS
   # and any other Linux.
@@ -81,9 +89,7 @@ stdenvNoCC.mkDerivation {
   buildPhase = ''
     runHook preBuild
     export ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig-global
-    mkdir -p $ZIG_GLOBAL_CACHE_DIR
-    ln -s ${deps} $ZIG_GLOBAL_CACHE_DIR/p
-    zig build install --prefix $out -j$NIX_BUILD_CORES \
+    zig build install --system ${deps} --prefix $out -j$NIX_BUILD_CORES \
       -Doptimize=ReleaseSafe -Dcpu=baseline -Dtarget=${target}
     runHook postBuild
   '';

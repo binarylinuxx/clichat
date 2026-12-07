@@ -4,7 +4,7 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .zigtui = .{
-            .url = "git+https://codeberg.org/blx/zigtui.git#ea4476edd5b83852a8e2588bc0a9f763f15186e3",
+            .url = "git+https://github.com/binarylinuxx/zigtui.git#ea4476edd5b83852a8e2588bc0a9f763f15186e3",
             .hash = "N-V-__8AAGuKAQAWlAO1N6yQMKu8SrcsZx3R-Tf7UqEFjBAB",
         },
         .zigimg = .{

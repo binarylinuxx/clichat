@@ -32,9 +32,11 @@ nix run . -- --server http://localhost:3000   # client (nix build -> result/bin/
 PORT=3000 nix run .#clichatd                  # server
 nix develop                                  # zig 0.17, go
 ```
-After changing dependencies, update the hash in `nix/zig-clichat.nix`
-(`build.zig.zon`) or `nix/clichatd.nix` (`go.mod`): set it to `lib.fakeHash`,
-build, and copy the hash from the error.
+After changing Zig dependencies in `build.zig.zon`, mirror them in the
+`deps` list of `nix/zig-clichat.nix` (zig package hash as name, same rev, and
+`nix flake prefetch github:owner/repo/<rev>` for the hash). After changing
+`go.mod`, set `vendorHash` in `nix/clichatd.nix` to `lib.fakeHash`, build, and
+copy the hash from the error.
 
 3. Type `/help`. See `implementations/zig/README.md` for commands and keys,
    and `implementations/README.md` for the protocol and the private room
