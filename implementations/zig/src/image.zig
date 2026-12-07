@@ -1,5 +1,6 @@
-//! Images: loading (PNG, PPM, anything else through ImageMagick), shrinking
-//! to a fixed 256-colour palette, the wire blob, and rendering as sixel.
+//! Images: loading (decoding is zigimg's: PNG, JPEG, GIF, BMP, TIFF, TGA,
+//! QOI, PNM...), shrinking to a fixed 256-colour palette, the wire blob, and
+//! rendering as sixel.
 //!
 //! Wire blob (before base64 / encryption):
 //!   "CIM1" | width u16le | height u16le | zlib(width*height palette indices)
@@ -8,6 +9,7 @@
 
 const std = @import("std");
 const flate = std.compress.flate;
+const zigimg = @import("zigimg");
 const Allocator = std.mem.Allocator;
 
 pub const transparent: u8 = 255;
@@ -21,7 +23,7 @@ pub const send_max_h = 240;
 /// server's 48 KiB limit after encryption overhead and base64.
 pub const max_blob = 36_000;
 /// Refuse to decode anything larger than this many pixels.
-const max_source_pixels = 40 * 1024 * 1024;
+pub const max_source_pixels = 40 * 1024 * 1024;
 
 // ---- palette: 6x6x6 colour cube + 24 greys ----
 
@@ -98,253 +100,90 @@ pub const LoadError = error{
     UnsupportedFormat,
     ImageTooLarge,
     BadImage,
-    ConverterFailed,
 };
 
-/// Reads an image file. PNG and PPM are decoded here; anything else goes
-/// through ImageMagick (`magick` or `convert`) if it is installed.
+/// Reads and decodes an image file.
 pub fn loadFile(a: Allocator, io: std.Io, path: []const u8) !Rgba {
     const data = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(256 << 20));
     defer a.free(data);
-    if (std.mem.startsWith(u8, data, png_signature)) return decodePng(a, data);
-    if (std.mem.startsWith(u8, data, "P6")) return decodePpm(a, data);
-    return convertExternal(a, io, path);
+    return decodeAny(a, data);
 }
 
-fn convertExternal(a: Allocator, io: std.Io, path: []const u8) !Rgba {
-    // "[0]" takes the first frame of animations; the resize keeps the pipe small.
-    const first = try std.fmt.allocPrint(a, "{s}[0]", .{path});
-    defer a.free(first);
-    for ([_][]const u8{ "magick", "convert" }) |tool| {
-        const res = std.process.run(a, io, .{
-            .argv = &.{ tool, first, "-auto-orient", "-resize", "1024x1024>", "-depth", "8", "ppm:-" },
-            .stdout_limit = .limited(16 << 20),
-            .stderr_limit = .limited(64 << 10),
-        }) catch |err| switch (err) {
-            error.FileNotFound => continue,
-            else => return err,
-        };
-        defer a.free(res.stderr);
-        defer a.free(res.stdout);
-        if (res.term != .exited or res.term.exited != 0) return error.ConverterFailed;
-        return decodePpm(a, res.stdout);
-    }
-    return error.UnsupportedFormat;
+/// Decodes any format zigimg knows (first frame of animations) to RGBA,
+/// upright according to the JPEG EXIF orientation.
+pub fn decodeAny(a: Allocator, data: []const u8) !Rgba {
+    var img = zigimg.Image.fromMemory(a, data) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.Unsupported => error.UnsupportedFormat,
+        else => error.BadImage,
+    };
+    defer img.deinit(a);
+    if (img.width == 0 or img.height == 0) return error.BadImage;
+    if (@as(u64, img.width) * img.height > max_source_pixels) return error.ImageTooLarge;
+    img.convert(a, .rgba32) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.UnsupportedFormat,
+    };
+    const rgba: Rgba = .{
+        .w = @intCast(img.width),
+        .h = @intCast(img.height),
+        .px = try a.dupe(u8, std.mem.sliceAsBytes(img.pixels.rgba32)),
+    };
+    const o = exifOrientation(data);
+    if (o == 1) return rgba;
+    defer rgba.deinit(a);
+    return orient(a, rgba, o);
 }
 
-/// Binary PPM (P6), 8 or 16 bits per sample.
-pub fn decodePpm(a: Allocator, data: []const u8) !Rgba {
+/// The EXIF orientation (1-8) of a JPEG, 1 when absent.
+pub fn exifOrientation(data: []const u8) u8 {
+    if (!std.mem.startsWith(u8, data, "\xff\xd8")) return 1;
     var pos: usize = 2;
-    var vals: [3]u32 = undefined;
-    for (&vals) |*v| {
-        while (pos < data.len) {
-            if (std.ascii.isWhitespace(data[pos])) {
-                pos += 1;
-            } else if (data[pos] == '#') {
-                while (pos < data.len and data[pos] != '\n') pos += 1;
-            } else break;
+    while (pos + 4 <= data.len and data[pos] == 0xff) {
+        const marker = data[pos + 1];
+        if (marker == 0xda or marker == 0xd9) return 1; // image data: no EXIF
+        const len = std.mem.readInt(u16, data[pos + 2 ..][0..2], .big);
+        if (len < 2 or pos + 2 + len > data.len) return 1;
+        const seg = data[pos + 4 .. pos + 2 + len];
+        pos += 2 + len;
+        if (marker != 0xe1 or seg.len < 14 or !std.mem.startsWith(u8, seg, "Exif\x00\x00")) continue;
+        const t = seg[6..];
+        const endian: std.builtin.Endian = if (t[0] == 'I' and t[1] == 'I') .little else if (t[0] == 'M' and t[1] == 'M') .big else return 1;
+        const ifd = std.mem.readInt(u32, t[4..8], endian);
+        if (@as(usize, ifd) + 2 > t.len) return 1;
+        const count = std.mem.readInt(u16, t[ifd..][0..2], endian);
+        for (0..count) |i| {
+            const e = ifd + 2 + i * 12;
+            if (e + 12 > t.len) return 1;
+            if (std.mem.readInt(u16, t[e..][0..2], endian) != 0x0112) continue;
+            const v = std.mem.readInt(u16, t[e + 8 ..][0..2], endian);
+            return if (v >= 1 and v <= 8) @intCast(v) else 1;
         }
-        const start = pos;
-        while (pos < data.len and std.ascii.isDigit(data[pos])) pos += 1;
-        v.* = std.fmt.parseInt(u32, data[start..pos], 10) catch return error.BadImage;
+        return 1;
     }
-    pos += 1; // the single whitespace byte before the raster
-    const w, const h, const maxval = vals;
-    if (w == 0 or h == 0 or maxval == 0 or maxval > 65535) return error.BadImage;
-    if (@as(u64, w) * h > max_source_pixels) return error.ImageTooLarge;
-    const bps: usize = if (maxval > 255) 2 else 1;
-    const n: usize = @as(usize, w) * h;
-    if (pos > data.len or data.len - pos < n * 3 * bps) return error.BadImage;
-    const px = try a.alloc(u8, n * 4);
-    for (0..n) |i| {
-        for (0..3) |c| {
-            const off = pos + (i * 3 + c) * bps;
-            const v: u32 = if (bps == 2) std.mem.readInt(u16, data[off..][0..2], .big) else data[off];
-            px[i * 4 + c] = @intCast(v * 255 / maxval);
-        }
-        px[i * 4 + 3] = 255;
-    }
-    return .{ .w = w, .h = h, .px = px };
+    return 1;
 }
 
-const png_signature = "\x89PNG\r\n\x1a\n";
-
-/// PNG decoder: all colour types and bit depths, Adam7 interlacing.
-/// Chunk CRCs are not checked (zlib's own checksum still is).
-pub fn decodePng(a: Allocator, data: []const u8) !Rgba {
-    var w: u32 = 0;
-    var h: u32 = 0;
-    var depth: u8 = 0;
-    var ctype: u8 = 0;
-    var interlaced = false;
-    var palette: [256][4]u8 = @splat(.{ 0, 0, 0, 255 });
-    var palette_len: usize = 0;
-    var trns_key: ?[3]u16 = null;
-    var idat: std.ArrayList(u8) = .empty;
-    defer idat.deinit(a);
-
-    var pos: usize = png_signature.len;
-    while (pos + 8 <= data.len) {
-        const len = std.mem.readInt(u32, data[pos..][0..4], .big);
-        const kind = data[pos + 4 ..][0..4];
-        pos += 8;
-        if (len > data.len - pos) return error.BadImage;
-        const body = data[pos..][0..len];
-        pos += @as(usize, len) + 4; // skip CRC
-        if (std.mem.eql(u8, kind, "IHDR")) {
-            if (len < 13) return error.BadImage;
-            w = std.mem.readInt(u32, body[0..4], .big);
-            h = std.mem.readInt(u32, body[4..8], .big);
-            depth = body[8];
-            ctype = body[9];
-            interlaced = body[12] == 1;
-        } else if (std.mem.eql(u8, kind, "PLTE")) {
-            palette_len = @min(256, len / 3);
-            for (0..palette_len) |i| palette[i] = .{ body[i * 3], body[i * 3 + 1], body[i * 3 + 2], 255 };
-        } else if (std.mem.eql(u8, kind, "tRNS")) {
-            switch (ctype) {
-                3 => for (body[0..@min(len, 256)], 0..) |alpha, i| {
-                    palette[i][3] = alpha;
-                },
-                0 => if (len >= 2) {
-                    const g = std.mem.readInt(u16, body[0..2], .big);
-                    trns_key = .{ g, g, g };
-                },
-                2 => if (len >= 6) {
-                    trns_key = .{
-                        std.mem.readInt(u16, body[0..2], .big),
-                        std.mem.readInt(u16, body[2..4], .big),
-                        std.mem.readInt(u16, body[4..6], .big),
-                    };
-                },
-                else => {},
-            }
-        } else if (std.mem.eql(u8, kind, "IDAT")) {
-            try idat.appendSlice(a, body);
-        } else if (std.mem.eql(u8, kind, "IEND")) break;
-    }
-
-    if (w == 0 or h == 0) return error.BadImage;
-    if (@as(u64, w) * h > max_source_pixels) return error.ImageTooLarge;
-    const channels: u32 = switch (ctype) {
-        0 => 1,
-        2 => 3,
-        3 => 1,
-        4 => 2,
-        6 => 4,
-        else => return error.BadImage,
-    };
-    const depth_ok = switch (ctype) {
-        0 => depth == 1 or depth == 2 or depth == 4 or depth == 8 or depth == 16,
-        3 => depth == 1 or depth == 2 or depth == 4 or depth == 8,
-        else => depth == 8 or depth == 16,
-    };
-    if (!depth_ok) return error.BadImage;
-    if (ctype == 3 and palette_len == 0) return error.BadImage;
-
-    const bits_pp: u32 = channels * depth;
-    const bpp: usize = @max(1, bits_pp / 8);
-    const passes: []const [4]u32 = if (interlaced) &adam7 else &.{.{ 0, 0, 1, 1 }};
-
-    var raw_len: usize = 0;
-    for (passes) |p| {
-        const pw = passDim(w, p[0], p[2]);
-        const ph = passDim(h, p[1], p[3]);
-        if (pw > 0 and ph > 0) raw_len += @as(usize, ph) * (1 + (@as(usize, pw) * bits_pp + 7) / 8);
-    }
-    const raw = inflate(a, idat.items, raw_len) catch return error.BadImage;
-    defer a.free(raw);
-    if (raw.len != raw_len) return error.BadImage;
-
-    const px = try a.alloc(u8, @as(usize, w) * h * 4);
-    errdefer a.free(px);
-    var off: usize = 0;
-    for (passes) |p| {
-        const pw = passDim(w, p[0], p[2]);
-        const ph = passDim(h, p[1], p[3]);
-        if (pw == 0 or ph == 0) continue;
-        const stride = (@as(usize, pw) * bits_pp + 7) / 8;
-        var prev: ?[]const u8 = null;
-        for (0..ph) |py| {
-            const filter = raw[off];
-            const row = raw[off + 1 ..][0..stride];
-            off += 1 + stride;
-            try unfilter(filter, row, prev, bpp);
-            prev = row;
-            for (0..pw) |pxi| {
-                const x = p[0] + @as(u32, @intCast(pxi)) * p[2];
-                const y = p[1] + @as(u32, @intCast(py)) * p[3];
-                const dst = px[(@as(usize, y) * w + x) * 4 ..][0..4];
-                dst.* = pngPixel(row, pxi, ctype, depth, channels, &palette, trns_key);
-            }
-        }
-    }
-    return .{ .w = w, .h = h, .px = px };
-}
-
-const adam7 = [7][4]u32{
-    .{ 0, 0, 8, 8 }, .{ 4, 0, 8, 8 }, .{ 0, 4, 4, 8 }, .{ 2, 0, 4, 4 },
-    .{ 0, 2, 2, 4 }, .{ 1, 0, 2, 2 }, .{ 0, 1, 1, 2 },
-};
-
-fn passDim(full: u32, start: u32, step: u32) u32 {
-    return if (full > start) (full - start + step - 1) / step else 0;
-}
-
-fn unfilter(filter: u8, row: []u8, prev: ?[]const u8, bpp: usize) !void {
-    for (row, 0..) |*b, i| {
-        const left: u8 = if (i >= bpp) row[i - bpp] else 0;
-        const up: u8 = if (prev) |p| p[i] else 0;
-        const ul: u8 = if (prev != null and i >= bpp) prev.?[i - bpp] else 0;
-        b.* +%= switch (filter) {
-            0 => 0,
-            1 => left,
-            2 => up,
-            3 => @intCast((@as(u16, left) + up) / 2),
-            4 => paeth(left, up, ul),
-            else => return error.BadImage,
+/// Applies an EXIF orientation (2-8) by flipping / rotating into a new image.
+pub fn orient(a: Allocator, src: Rgba, o: u8) !Rgba {
+    const swap = o >= 5;
+    const w = if (swap) src.h else src.w;
+    const h = if (swap) src.w else src.h;
+    const px = try a.alloc(u8, src.px.len);
+    for (0..h) |y| for (0..w) |x| {
+        const sx: usize, const sy: usize = switch (o) {
+            2 => .{ src.w - 1 - x, y },
+            3 => .{ src.w - 1 - x, src.h - 1 - y },
+            4 => .{ x, src.h - 1 - y },
+            5 => .{ y, x },
+            6 => .{ y, src.h - 1 - x },
+            7 => .{ src.w - 1 - y, src.h - 1 - x },
+            8 => .{ src.w - 1 - y, x },
+            else => .{ x, y },
         };
-    }
-}
-
-fn paeth(a: u8, b: u8, c: u8) u8 {
-    const p: i16 = @as(i16, a) + b - c;
-    const pa = @abs(p - a);
-    const pb = @abs(p - b);
-    const pc = @abs(p - c);
-    if (pa <= pb and pa <= pc) return a;
-    if (pb <= pc) return b;
-    return c;
-}
-
-fn pngPixel(row: []const u8, x: usize, ctype: u8, depth: u8, channels: u32, palette: *const [256][4]u8, key: ?[3]u16) [4]u8 {
-    var s: [4]u16 = undefined;
-    for (0..channels) |c| {
-        const i = x * channels + c;
-        s[c] = switch (depth) {
-            16 => std.mem.readInt(u16, row[i * 2 ..][0..2], .big),
-            8 => row[i],
-            else => blk: {
-                const bit = i * depth;
-                const shift: u3 = @intCast(8 - depth - bit % 8);
-                const mask: u8 = @intCast((@as(u16, 1) << @intCast(depth)) - 1);
-                break :blk (row[bit / 8] >> shift) & mask;
-            },
-        };
-    }
-    const max: u32 = (@as(u32, 1) << @intCast(depth)) - 1;
-    const to8 = struct {
-        fn f(v: u16, m: u32) u8 {
-            return @intCast(@as(u32, v) * 255 / m);
-        }
-    }.f;
-    return switch (ctype) {
-        3 => palette[s[0]],
-        0 => .{ to8(s[0], max), to8(s[0], max), to8(s[0], max), if (key != null and key.?[0] == s[0]) 0 else 255 },
-        4 => .{ to8(s[0], max), to8(s[0], max), to8(s[0], max), to8(s[1], max) },
-        2 => .{ to8(s[0], max), to8(s[1], max), to8(s[2], max), if (key != null and key.?[0] == s[0] and key.?[1] == s[1] and key.?[2] == s[2]) 0 else 255 },
-        else => .{ to8(s[0], max), to8(s[1], max), to8(s[2], max), to8(s[3], max) },
+        @memcpy(px[(y * w + x) * 4 ..][0..4], src.px[(sy * src.w + sx) * 4 ..][0..4]);
     };
+    return .{ .w = w, .h = h, .px = px };
 }
 
 // ---- zlib ----
@@ -684,35 +523,37 @@ test "blob round trip" {
     try testing.expectError(error.BadImage, decode(a, "CIM1\x00\x00\x01\x00"));
 }
 
-test "png decode, rgba and palette" {
+test orient {
     const a = testing.allocator;
-    // 2x1 RGBA: red opaque, transparent; filter byte 0.
-    const raw = [_]u8{ 0, 255, 0, 0, 255, 0, 0, 0, 0 };
-    const z = try deflate(a, &raw);
-    defer a.free(z);
-    var png: std.Io.Writer.Allocating = .init(a);
-    defer png.deinit();
-    const w = &png.writer;
-    try w.writeAll(png_signature);
-    try w.writeInt(u32, 13, .big);
-    try w.writeAll("IHDR\x00\x00\x00\x02\x00\x00\x00\x01\x08\x06\x00\x00\x00");
-    try w.writeInt(u32, 0, .big);
-    try w.writeInt(u32, @intCast(z.len), .big);
-    try w.writeAll("IDAT");
-    try w.writeAll(z);
-    try w.writeInt(u32, 0, .big);
-    try w.writeAll("\x00\x00\x00\x00IEND\x00\x00\x00\x00");
-    const img = try decodePng(a, png.written());
-    defer img.deinit(a);
-    try testing.expectEqual(@as(u32, 2), img.w);
-    try testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255, 0, 0, 0, 0 }, img.px);
+    // 2x1: A B  -> orientation 6 (rotate 90 cw) gives 1x2: A over B
+    var px = [_]u8{ 1, 1, 1, 1, 2, 2, 2, 2 };
+    const r = try orient(a, .{ .w = 2, .h = 1, .px = &px }, 6);
+    defer r.deinit(a);
+    try testing.expectEqual(@as(u32, 1), r.w);
+    try testing.expectEqualSlices(u8, &.{ 1, 1, 1, 1, 2, 2, 2, 2 }, r.px);
+    const r8 = try orient(a, .{ .w = 2, .h = 1, .px = &px }, 8);
+    defer r8.deinit(a);
+    try testing.expectEqualSlices(u8, &.{ 2, 2, 2, 2, 1, 1, 1, 1 }, r8.px);
 }
 
-test "ppm decode" {
+test "decode ppm through zigimg" {
     const a = testing.allocator;
-    const img = try decodePpm(a, "P6\n# hi\n1 1\n255\n\x0a\x14\x1e");
+    const img = try decodeAny(a, "P6\n# hi\n1 1\n255\n\x0a\x14\x1e");
     defer img.deinit(a);
     try testing.expectEqualSlices(u8, &.{ 10, 20, 30, 255 }, img.px);
+    if (decodeAny(a, "not an image at all")) |img2| {
+        img2.deinit(a);
+        return error.TestExpectedError;
+    } else |_| {}
+}
+
+test exifOrientation {
+    // SOI, APP1 "Exif" with a big-endian TIFF IFD holding orientation 6.
+    const app1 = "Exif\x00\x00" ++ "MM\x00\x2a\x00\x00\x00\x08" ++ "\x00\x01" ++
+        "\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00";
+    const jpg = "\xff\xd8\xff\xe1" ++ [_]u8{ 0, app1.len + 2 } ++ app1 ++ "\xff\xd9";
+    try testing.expectEqual(@as(u8, 6), exifOrientation(jpg));
+    try testing.expectEqual(@as(u8, 1), exifOrientation("\xff\xd8\xff\xd9"));
 }
 
 test "prepare fits the budget" {

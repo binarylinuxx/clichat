@@ -2,10 +2,6 @@
   lib,
   stdenvNoCC,
   fetchurl,
-  makeWrapper,
-  imagemagick,
-  # ImageMagick lets /image send JPEG, GIF, WebP...; PNG/PPM work without it.
-  withImageMagick ? false,
 }:
 
 let
@@ -50,7 +46,7 @@ let
       && lib.cleanSourceFilter path type;
   };
 
-  # Dependencies from build.zig.zon (zigtui). Update the hash after changing
+  # Dependencies from build.zig.zon (zigtui, zigimg). Update the hash after changing
   # them: set it to lib.fakeHash, build, and copy the hash from the error.
   deps = stdenvNoCC.mkDerivation {
     name = "zig-clichat-deps";
@@ -67,7 +63,7 @@ let
     '';
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
-    outputHash = "sha256-PmtVQZ5qigVIUbAwuWtLLu/jiAYuxursP6IVn4W41O0=";
+    outputHash = "sha256-w5DHUe07LWMPeO6AZGxM0GDapS0GDJhEOraUlHdHTMI=";
   };
 
   # Static musl binary: no dynamic loader to find at runtime, runs on NixOS
@@ -79,7 +75,7 @@ stdenvNoCC.mkDerivation {
   version = "0.1.0";
   inherit src;
 
-  nativeBuildInputs = [ zig ] ++ lib.optional withImageMagick makeWrapper;
+  nativeBuildInputs = [ zig ];
 
   dontConfigure = true;
   buildPhase = ''
@@ -94,10 +90,6 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     runHook postInstall
-  '';
-
-  postFixup = lib.optionalString withImageMagick ''
-    wrapProgram $out/bin/zig-clichat --prefix PATH : ${lib.makeBinPath [ imagemagick ]}
   '';
 
   passthru = { inherit zig deps; };

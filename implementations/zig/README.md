@@ -39,8 +39,9 @@ Set `CLICHAT_PASSWORD` to skip the (non-echoing) password prompt.
 ## Images
 - `/image <path>` (or `/img`) sends a picture to the current room or DM.
   Paths may be quoted, use `~/`, or be dropped into the terminal as `file://`.
-  PNG and PPM are decoded natively; JPEG, GIF, WebP and the rest need
-  ImageMagick (`magick` or `convert`) on the sender's machine.
+  Decoding uses [zigimg](https://github.com/zigimg/zigimg): PNG, JPEG (EXIF
+  rotation applied), GIF (first frame), BMP, TIFF, TGA, QOI, PNM and more,
+  with no external tools. WebP, AVIF and HEIC are not supported.
 - Images are shrunk to at most 320x240 and dithered to a 256-colour palette
   before sending. Private rooms and DMs keep them end-to-end encrypted.
 - Display is chosen at startup: **sixel** if the terminal reports it (foot,
@@ -71,6 +72,6 @@ Set `CLICHAT_PASSWORD` to skip the (non-echoing) password prompt.
 - `ui.zig` rendering
 - `crypto.zig` DM and private-room crypto, invite links
 - `ws.zig` websocket framing (with fragment reassembly)
-- `image.zig` image decoding, palette, wire blob, sixel encoder
+- `image.zig` loading (via zigimg), palette, wire blob, sixel encoder
 - `protocol.zig` wire types
 - `config.zig` saved settings and private-room keyring

@@ -19,6 +19,8 @@ pub fn build(b: *std.Build) void {
         }),
     });
     exe.root_module.addImport("zigtui", zigtui_dep.module("zigtui"));
+    const zigimg_dep = b.dependency("zigimg", .{ .target = target, .optimize = optimize });
+    exe.root_module.addImport("zigimg", zigimg_dep.module("zigimg"));
 
     b.installArtifact(exe);
 

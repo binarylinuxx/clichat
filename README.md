@@ -34,8 +34,7 @@ nix develop                                  # zig 0.17, go
 ```
 After changing dependencies, update the hash in `nix/zig-clichat.nix`
 (`build.zig.zon`) or `nix/clichatd.nix` (`go.mod`): set it to `lib.fakeHash`,
-build, and copy the hash from the error. JPEG/GIF/WebP sending needs
-ImageMagick: override with `withImageMagick = true`.
+build, and copy the hash from the error.
 
 3. Type `/help`. See `implementations/zig/README.md` for commands and keys,
    and `implementations/README.md` for the protocol and the private room

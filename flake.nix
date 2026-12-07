@@ -31,7 +31,7 @@
         default = pkgs.mkShell {
           # Same prebuilt Zig the package uses, whatever nixpkgs provides.
           packages = [ self.packages.${pkgs.stdenv.hostPlatform.system}.zig-clichat.zig ]
-            ++ (with pkgs; [ go gopls imagemagick ]);
+            ++ (with pkgs; [ go gopls ]);
         };
       });
     };

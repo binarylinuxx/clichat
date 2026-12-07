@@ -7,6 +7,10 @@
             .url = "git+https://codeberg.org/blx/zigtui.git#ea4476edd5b83852a8e2588bc0a9f763f15186e3",
             .hash = "N-V-__8AAGuKAQAWlAO1N6yQMKu8SrcsZx3R-Tf7UqEFjBAB",
         },
+        .zigimg = .{
+            .url = "git+https://github.com/zigimg/zigimg.git#7bc6e14b9af263ba28b6ff9cc02c1bc456363bd3",
+            .hash = "zigimg-0.1.0-8_eo2k2sGAA2W-wzlu9NVeIXOhzDrOde9ZiRoHsv15FN",
+        },
     },
     .paths = .{""},
     .fingerprint = 0xc1ce10814f4d625b,
