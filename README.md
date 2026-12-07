@@ -26,15 +26,16 @@ cd implementations/zig
 zig build run -- --server http://localhost:3000
 ```
 
-Or with Nix (static musl binary, built with zig2nix):
+Or with Nix (the flake's only input is nixpkgs):
 ```bash
-nix run . -- --server http://localhost:3000   # or: nix build && ./result/bin/zig-clichat
-PORT=3000 nix run .#clichatd                  # server (nix build .#clichatd)
+nix run . -- --server http://localhost:3000   # client (nix build -> result/bin/zig-clichat)
+PORT=3000 nix run .#clichatd                  # server
 nix develop                                  # zig 0.17, zls, go
 ```
-After changing dependencies in `implementations/zig/build.zig.zon`, refresh
-the lock with `nix run github:Cloudef/zig2nix -- zon2lock build.zig.zon`
-(run in `implementations/zig`).
+After changing dependencies, update the hash in `nix/zig-clichat.nix`
+(`build.zig.zon`) or `nix/clichatd.nix` (`go.mod`): set it to `lib.fakeHash`,
+build, and copy the hash from the error. JPEG/GIF/WebP sending needs
+ImageMagick: override with `withImageMagick = true`.
 
 3. Type `/help`. See `implementations/zig/README.md` for commands and keys,
    and `implementations/README.md` for the protocol and the private room
